@@ -30,7 +30,7 @@
     const w = window.open('about:blank', 'kryex-signin', 'popup,width=480,height=720');
     let init;
     try {
-      const r = await fetch(`${KRYEX}/auth/session/init?client=web&bind=1`, { method: 'POST' });
+      const r = await fetch(`${KRYEX}/auth/session/init?client=web&bind=1`, { method: 'POST', body: '' });
       init = await r.json();
       if (!r.ok || !init.state || !init.poll_key) throw new Error(init.detail || 'start failed');
     } catch {
