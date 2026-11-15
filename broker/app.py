@@ -243,7 +243,10 @@ async def root(request):
 async def signin_page(request):
     if current_user(request):
         raise web.HTTPFound("/chat")
-    return web.FileResponse(STATIC_DIR / "signin.html", headers={"Cache-Control": "no-store", "Content-Security-Policy": (
+    import html as _html
+    page = (STATIC_DIR / "signin.html").read_text(encoding="utf-8").replace(
+        "{{KRYEX_CLOUD_URL}}", _html.escape(KRYEX_CLOUD_URL, quote=True))
+    return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store", "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
         f"font-src https://fonts.gstatic.com; connect-src 'self' {KRYEX_CLOUD_URL}; img-src 'self' data:; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")})

@@ -8,7 +8,11 @@
       person's cloud machine, and sets an HttpOnly cookie. Then we go to the app. */
 (() => {
   'use strict';
-  const KRYEX = 'https://auth.kryexlabs.com';
+  // Kryex Cloud's address, from the broker's own settings (the same one its CSP allows); never from the URL.
+  const KRYEX = (() => {
+    const v = (document.querySelector('meta[name="kryex-cloud"]') || {}).content || '';
+    return /^https?:\/\/[^\s"'<>]+$/.test(v) ? v.replace(/\/+$/, '') : 'https://auth.kryexlabs.com';
+  })();
   const $ = (s) => document.querySelector(s);
   const go = $('#go'), status = $('#status'), err = $('#err');
   const next = (() => {
