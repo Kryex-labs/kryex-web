@@ -23,12 +23,13 @@ docker run --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privile
 python sandbox/test_sandboxd.py
 ```
 
-## TRUSTED_PROXY_HOPS (must match what sits in front of the broker)
+## Client IP behind Google's proxies (broker/security.py)
 
-The broker reads the browser's real address as the entry `TRUSTED_PROXY_HOPS` from the RIGHT of X-Forwarded-For
-(broker/security.py). That address is reported to Kryex Cloud as the person's network (presence, free-model rules),
-so getting it wrong lets a browser choose its own IP with a forged header.
+The broker takes the browser's address as the right-most X-Forwarded-For entry that is NOT our own infrastructure
+(`TRUSTED_PROXIES`: the external load balancer 34.107.225.42 in front of app.kryexlabs.com and auth.kryexlabs.com, plus
+Google's front-end ranges). That address is reported to Kryex Cloud as the person's network (presence, free-model
+rules), so a forged header must never choose it: `python broker/test_security.py` covers direct Cloud Run, the load
+balancer, forged entries and forged load-balancer entries. `TRUSTED_PROXY_HOPS=0` (local dev) uses the socket peer.
 
-- Cloud Run directly (today): `TRUSTED_PROXY_HOPS=1`.
-- An external HTTPS load balancer in front of Cloud Run: change it to `2` in the same release, then re-check live
-  that a request with `X-Forwarded-For: 1.2.3.4` still records the real address in `kryex.web_presence`.
+If the load balancer's address changes, update `TRUSTED_PROXIES` in the same release, then re-check live that a
+request with `X-Forwarded-For: 1.2.3.4` still records the real address in `kryex.web_presence`.

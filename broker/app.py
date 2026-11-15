@@ -252,9 +252,31 @@ async def signin_page(request):
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")})
 
 
+_prewarming: dict[str, asyncio.Task] = {}
+
+
+def prewarm(uid: str) -> None:
+    """Start the person's machine NOW, while the page downloads and runs (seconds the WebSocket would otherwise wait).
+    One start per person at a time; never fails the page."""
+    t = _prewarming.get(uid)
+    if t and not t.done():
+        return
+
+    async def run():
+        try:
+            await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+        except Exception as e:
+            log.info("prewarm for %s: %s", uid[:8], e)
+        finally:
+            _prewarming.pop(uid, None)
+    _prewarming[uid] = asyncio.create_task(run())
+
+
 async def app_page(request):
-    if not current_user(request):
+    u = current_user(request)
+    if not u:
         raise web.HTTPFound(f"/signin?next={request.path}")
+    prewarm(u["uid"])
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     # The page's own CSP is in its <meta> (build_web.py); a header adds what a meta tag can't: no framing.
     resp = web.Response(text=html, content_type="text/html", headers={

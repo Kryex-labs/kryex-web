@@ -62,6 +62,10 @@
   }
 
   function banner(text) {
+    if (!document.body) {                       // the connection starts in <head>, before <body> exists
+      document.addEventListener('DOMContentLoaded', () => banner(text), { once: true });
+      return;
+    }
     let el = document.getElementById('kx-web-banner');
     if (!text) { el?.remove(); return; }
     if (!el) {
@@ -209,9 +213,7 @@
     }
   }, true);
 
-  // Connect only once the app's scripts have run: the machine answers "backend-ready" at once, and modules that
-  // subscribe later (sessions, home) would miss it and wait forever -- Electron waits for the page the same way.
-  const start = () => setTimeout(connect, 30);
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
-  else start();
+  // Connect at once, so the machine wakes and the link is up while the app's scripts load. Nothing it sends reaches the
+  // app before the page has loaded (`held` above), so modules that subscribe late still get "backend-ready".
+  connect();
 })();

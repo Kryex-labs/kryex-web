@@ -113,6 +113,9 @@ class Backend:
             "PYTHONUTF8": "1",
             "PYTHONUNBUFFERED": "1",
             "LANG": "C.UTF-8",
+            # The key frame below is always our first write: the patched backend installs it before its startup hooks
+            # (sandbox/backend_patch.py; without it a cold start waited 15 s for the key).
+            "KRYEX_KEY_FRAME_FIRST": "1",
         }
         for k in ("KRYEX_CLOUD_URL", "TZ"):
             if os.environ.get(k):

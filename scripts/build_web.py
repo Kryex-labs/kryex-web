@@ -53,9 +53,13 @@ def main():
 
     srcs = re.findall(r'<script src="([^"]+)"></script>', html)
     preload = "".join(f'\n<link rel="preload" as="script" href="{s}">' for s in srcs)
-    html = swap(html, "<head>", "<head>\n<script src=\"web-host.js\"></script>" + preload)
+    # Content-hashed URLs: cached for a week (the broker treats ?v= as immutable), never re-checked on a return visit.
+    import hashlib
+    def ver(name: str) -> str:
+        return hashlib.sha256((HERE / "web" / name).read_bytes()).hexdigest()[:10]
+    html = swap(html, "<head>", f"<head>\n<script src=\"web-host.js?v={ver('web-host.js')}\"></script>" + preload)
     html = swap(html, "<title>", "<meta name=\"robots\" content=\"noindex\">\n"
-                "<link rel=\"stylesheet\" href=\"web.css\">\n<title>")
+                f"<link rel=\"stylesheet\" href=\"web.css?v={ver('web.css')}\">\n<title>")
     # The desktop's window controls (minimise / maximise / close) become the Chat / Code switch.
     wc = re.search(r'\n\s*<div class="win-controls">.*?</div>', html, re.S)
     assert wc, "no win-controls in index.html"

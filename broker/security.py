@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import time
@@ -61,19 +62,38 @@ def new_session(user_id: str, email: str) -> dict:
             "sid": _b64(os.urandom(12))}
 
 
+# Our own infrastructure in X-Forwarded-For: the external load balancer in front of app.kryexlabs.com (shared with
+# auth.kryexlabs.com) and Google's front-end ranges. TRUSTED_PROXIES (comma-separated IPs/CIDRs) replaces the list.
+_TRUSTED = []
+for _t in (os.environ.get("TRUSTED_PROXIES") or "34.107.225.42,35.191.0.0/16,130.211.0.0/22").split(","):
+    try:
+        _TRUSTED.append(ipaddress.ip_network(_t.strip(), strict=False))
+    except ValueError:
+        pass
+
+
+def _is_proxy(ip) -> bool:
+    return any(ip in n for n in _TRUSTED)
+
+
 def client_ip(request) -> str:
-    """The real client IP. Each trusted Google proxy in front of us APPENDS to X-Forwarded-For, so the client is
-    the entry TRUSTED_PROXY_HOPS from the end: 1 = Cloud Run directly (its front end appends the client),
-    2 = an external HTTPS load balancer in front of Cloud Run (appends client, then its own address).
-    Entries further left are whatever the client sent and are ignored -- that's how a forged
-    X-Forwarded-For can't choose the IP our rate limits see. 0 (local dev) = the socket peer."""
+    """The real client IP. Each Google proxy in front of us (Cloud Run's front end; the load balancer when the request
+    comes through app.kryexlabs.com) APPENDS to X-Forwarded-For, so the client is the right-most entry that is not our
+    own infrastructure. Entries further left are whatever the client sent and are never reached -- that's how a forged
+    X-Forwarded-For can't choose the IP our rate limits and Kryex Cloud's network rules see (the presence report).
+    Works the same with or without the load balancer. TRUSTED_PROXY_HOPS=0 (local dev) = the socket peer."""
     hops = int(os.environ.get("TRUSTED_PROXY_HOPS", "0") or 0)
     if hops > 0:
         # Every header line (a proxy may append a second line instead of joining with a comma), in order.
         lines = request.headers.getall("X-Forwarded-For", [])
         parts = [p.strip() for v in lines for p in v.split(",") if p.strip()]
-        if len(parts) >= hops:
-            return parts[-hops]
+        for p in reversed(parts):
+            try:
+                ip = ipaddress.ip_address(p)
+            except ValueError:
+                return "unknown"            # garbage where our own proxies write: trust nothing further left
+            if not _is_proxy(ip):
+                return str(ip)
         return "unknown"
     peer = request.transport.get_extra_info("peername") if request.transport else None
     return peer[0] if peer else "unknown"

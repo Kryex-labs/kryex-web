@@ -18,7 +18,9 @@ RUN pip install --no-cache-dir -r /tmp/backend-requirements.txt -r /tmp/sandbox-
 
 COPY build/upstream/backend /app/backend
 COPY build/upstream/UPSTREAM.json /app/UPSTREAM.json
-COPY sandbox/sandboxd.py sandbox/adopt.py /app/
+COPY sandbox/sandboxd.py sandbox/adopt.py sandbox/backend_patch.py /app/
+# Web-only fix to the copied backend (cold start waited 15 s for its key): see sandbox/backend_patch.py.
+RUN python /app/backend_patch.py /app/backend
 RUN python -m compileall -q /app/backend /app/sandboxd.py || true
 
 ENV DATA_DIR=/data BACKEND_DIR=/app/backend PORT=8080 PYTHONDONTWRITEBYTECODE=1
