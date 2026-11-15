@@ -279,9 +279,25 @@
   /* ── Sidebar head + session title ───────────────────────────────────────
      The sidebar's own close button works the title bar's toggle (the app's single owner of that state). The title
      shows only once the session has a real name: no "New session" placeholder over an empty conversation. */
+  const narrow = window.matchMedia('(max-width: 760px)');
+  const app = () => document.getElementById('app');
+  const closeSidebar = () => { if (!app()?.classList.contains('sidebar-collapsed')) document.getElementById('toggle-sidebar')?.click(); };
   document.addEventListener('click', (e) => {
     if (e.target.closest?.('.kxw-side-toggle')) document.getElementById('toggle-sidebar')?.click();
+    else if (narrow.matches && (e.target.closest?.('.kxw-scrim') || e.target.closest?.('.kxw-side .sess-item-main'))) {
+      setTimeout(closeSidebar, 0);            // a phone: picking a session (or tapping outside) closes the drawer
+    }
   });
+  // A phone starts with the conversation, the sidebar closed (the drawer opens from the title bar's button).
+  const startClosedOnPhones = () => { if (narrow.matches) closeSidebar(); };
+  document.addEventListener('DOMContentLoaded', () => {
+    const scrim = document.createElement('div');
+    scrim.className = 'kxw-scrim';
+    scrim.setAttribute('aria-hidden', 'true');
+    app()?.appendChild(scrim);
+    startClosedOnPhones();
+  }, { once: true });
+  window.addEventListener('load', startClosedOnPhones, { once: true });
   document.addEventListener('DOMContentLoaded', () => {
     const id = document.getElementById('session-id');
     const name = id?.querySelector('.session-name');

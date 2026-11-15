@@ -59,6 +59,7 @@ def main():
         return hashlib.sha256((HERE / "web" / name).read_bytes()).hexdigest()[:10]
     html = swap(html, "<head>", f"<head>\n<script src=\"web-host.js?v={ver('web-host.js')}\"></script>" + preload)
     html = swap(html, "<title>", "<meta name=\"robots\" content=\"noindex\">\n"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
                 "<link rel=\"icon\" type=\"image/png\" href=\"assets/img/kryex-agent-mark.png\">\n"
                 f"<link rel=\"stylesheet\" href=\"web.css?v={ver('web.css')}\">\n<title>")
     # The desktop's window controls (minimise / maximise / close) have no meaning in a browser tab. In their place: a

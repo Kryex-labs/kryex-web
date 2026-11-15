@@ -55,6 +55,22 @@ html[data-kx-mode="code"] .kxw-tabs a[data-mode="code"] {
 .titlebar .session-id .session-name { font-weight: 600; }
 .titlebar .session-id[data-kx-untitled] { visibility: hidden; }
 
+/* ── Phones and narrow windows: the sidebar is a drawer over the conversation (claude.ai mobile) ── */
+.kxw-scrim { display: none; }
+@media (max-width: 760px) {
+  #app.app { grid-template-columns: minmax(0, 1fr); grid-template-areas: "titlebar" "main"; }
+  .kxw-side {
+    position: fixed; inset: 0 auto 0 0; z-index: 60; height: 100dvh;
+    width: min(86vw, 320px); box-shadow: 0 0 40px rgba(0,0,0,.5);
+  }
+  .kxw-side .sidebar { width: 100% !important; margin-left: 0 !important; }
+  .kxw-side .sidebar-resizer { display: none; }
+  .app.sidebar-collapsed .kxw-side { display: none; }
+  .app:not(.sidebar-collapsed) .kxw-scrim { display: block; position: fixed; inset: 0; z-index: 59; background: rgba(0,0,0,.5); }
+  .titlebar .search-pill kbd, .titlebar .search-pill span, .kxw-side kbd { display: none; }   /* no keyboard on a phone */
+  .titlebar .search-pill { min-width: 0; width: auto; flex: none; margin-left: auto; padding: 0 10px; }
+}
+
 /* ── Only controls that work in a browser ──────────────────────────────────────────────────────────
    The desktop app's native menu, folder picking, the built-in terminal and browser, voice, auto-update and the
    language list (only English ships on the web) need the desktop app: hidden here rather than shown dead. */
