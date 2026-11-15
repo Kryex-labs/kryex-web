@@ -68,7 +68,20 @@
   if (!snap || typeof snap !== 'object') snap = {};
   const snapAsked = new Map();                   // rpc id -> snapshot key, to remember the live answer
   let fromSnapshot = false;                      // the app opened on the copy; the machine isn't ready yet
-  const snapKey = (m) => `${m.method || 'POST'} ${m.path} ${JSON.stringify(m.body ?? null)}`.slice(0, 600);
+  const snapKey = (m) => `${MODE} ${m.method || 'POST'} ${m.path} ${JSON.stringify(m.body ?? null)}`.slice(0, 600);
+
+  /* ── Chat and Code keep separate session lists ──────────────────────────
+     Same account, same machine, two audiences: Chat is plain conversations (no project), Code is work in a GitHub
+     repo cloned under REPOS. The machine's lists include both; each tab shows only its own. */
+  const isCodeSession = (s) => String((s && (s.group_repo_path || s.repo_path || s.work_path)) || '').startsWith(`${REPOS}/`)
+    || String((s && s.repo_path) || '') === REPOS;
+  const MODE_FILTERED = new Set(['/code/sessions/list', '/code/home/summary']);
+  const modeAsked = new Map();                   // rpc id -> path whose answer is filtered for this tab
+  function forThisTab(body) {
+    if (!body || !Array.isArray(body.sessions)) return body;
+    const want = MODE === 'code';
+    return { ...body, sessions: body.sessions.filter((x) => isCodeSession(x) === want) };
+  }
   function remember(key, body) {
     snap[key] = body;
     let text = JSON.stringify(snap);
@@ -145,15 +158,21 @@
         ready = true;
         if (fromSnapshot) { fromSnapshot = false; banner(''); }   // live now: every module reloads on this event
       }
+      let line = ev.data;
+      if (msg && msg.id && modeAsked.has(msg.id) && msg.type === 'response') {
+        modeAsked.delete(msg.id);
+        msg.body = forThisTab(msg.body);
+        line = JSON.stringify(msg);
+      }
       if (msg && msg.id && (msg.type === 'response' || msg.type === 'error' || msg.type === 'stream_end')) {
         pending.delete(msg.id);
         const key = snapAsked.get(msg.id);
         if (key) {
           snapAsked.delete(msg.id);
-          if (msg.type === 'response' && (msg.status ?? 200) === 200 && ev.data.length < SNAP_MAX_BYTES / 2) remember(key, msg.body);
+          if (msg.type === 'response' && (msg.status ?? 200) === 200 && line.length < SNAP_MAX_BYTES / 2) remember(key, msg.body);
         }
       }
-      deliver(ev.data);
+      deliver(line);
     };
     ws.onclose = (ev) => {
       stats.closes.push(ev.code);
@@ -185,6 +204,7 @@
           location.href = `/signin?next=${encodeURIComponent(location.pathname)}`;
           return;
         }
+        if (MODE_FILTERED.has(msg.path) && msg.id) modeAsked.set(msg.id, msg.path);
         if (SNAP_PATHS.has(msg.path) && msg.id) {
           const key = snapKey(msg);
           if (fromSnapshot && !ready && Object.prototype.hasOwnProperty.call(snap, key)) {
@@ -228,6 +248,7 @@
         if (!want.startsWith(`${DATA}/`)) return ok(workspace);
         workspace = want;
         if (MODE === 'code') store.set('code-workspace', workspace);
+        window.dispatchEvent(new CustomEvent('kxw:workspace', { detail: { path: workspace } }));
         return ok(workspace);
       },
     },
@@ -309,6 +330,167 @@
     new MutationObserver(sync).observe(name, { childList: true, characterData: true, subtree: true });
     sync();
   }, { once: true });
+
+  /* ── Code tab: GitHub first ─────────────────────────────────────────────
+     Kryex works on a GitHub repo in the Code tab, so that is the first thing it asks for: connect GitHub (the Kryex
+     GitHub App, the same connection as Settings > Connectors), pick a repo, and it is cloned into this person's cloud
+     machine under /data/workspace/<owner>/<repo>. Git on the machine goes through Kryex Cloud's proxy (no GitHub token
+     on the machine), so the agent can also clone a repo it is asked about mid-session. The title bar's repo chip
+     switches repo at any time: a NEW session in that repo (an open conversation is never moved). */
+  if (MODE === 'code') {
+    const repoOf = (p) => (p && String(p).startsWith(`${REPOS}/`)) ? String(p).slice(REPOS.length + 1).split('/').slice(0, 2).join('/') : '';
+    const rpc = (path, body) => (window.__rpc ? window.__rpc('POST', path, body || {}) : Promise.reject(new Error('not ready')));
+    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    let shown = repoOf(workspace);
+
+    function chip() {
+      let el = document.getElementById('kxw-repo');
+      const bar = document.querySelector('.titlebar .tb-row-1');
+      if (!bar) return;
+      if (!el) {
+        el = document.createElement('button');
+        el.type = 'button'; el.id = 'kxw-repo'; el.className = 'kxw-repo';
+        el.addEventListener('click', () => openPicker());
+        const after = document.getElementById('session-id');
+        if (after) after.after(el); else bar.prepend(el);
+      }
+      el.innerHTML = '<svg class="ico ico-sm" aria-hidden="true"><use href="#i-folder"/></svg>'
+        + `<span>${esc(shown || 'Choose a repo')}</span><svg class="ico ico-xs" aria-hidden="true"><use href="#i-chevron-down"/></svg>`;
+      el.title = shown ? `Working in ${shown}. Click to switch repo` : 'Connect GitHub and choose a repo';
+      el.classList.toggle('kxw-repo-empty', !shown);
+    }
+    window.addEventListener('kxw:workspace', (e) => { shown = repoOf(e.detail.path); chip(); });
+    window.addEventListener('kryex:conv-activated', () => {
+      const cv = window.__kryexActiveConv?.();
+      const r = repoOf(cv?.repoRoot || '');
+      if (r) { shown = r; chip(); }
+    });
+
+    let dlg = null;
+    function close() { dlg?.remove(); dlg = null; }
+    document.addEventListener('keydown', (e) => { if (dlg && e.key === 'Escape' && shown) close(); });
+    function frame(inner) {
+      if (!dlg) {
+        dlg = document.createElement('div');
+        dlg.className = 'kxw-gh-backdrop';
+        dlg.addEventListener('mousedown', (e) => { if (e.target === dlg && shown) close(); });
+        document.body.appendChild(dlg);
+      }
+      dlg.innerHTML = `<div class="kxw-gh" role="dialog" aria-modal="true" aria-labelledby="kxw-gh-title">${inner}</div>`;
+      return dlg.firstElementChild;
+    }
+    const head = (title, sub) => '<div class="kxw-gh-head"><svg class="ico" aria-hidden="true"><use href="#i-github"/></svg>'
+      + `<div><h2 id="kxw-gh-title">${esc(title)}</h2>${sub ? `<p>${esc(sub)}</p>` : ''}</div>`
+      + (shown ? '<button type="button" class="btn btn-icon kxw-gh-x" aria-label="Close">×</button>' : '') + '</div>';
+    function wireClose(box) { box.querySelector('.kxw-gh-x')?.addEventListener('click', close); }
+
+    function message(title, sub, actions) {
+      const box = frame(head(title, sub) + `<div class="kxw-gh-actions">${actions.map((a, i) =>
+        `<button type="button" class="btn ${i === 0 ? 'btn-primary' : 'btn-outline'}" data-i="${i}">${esc(a.label)}</button>`).join('')}</div>`);
+      wireClose(box);
+      box.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => actions[+b.dataset.i].run(b)));
+    }
+
+    async function waitFor(check, ms = 180000) {
+      const end = Date.now() + ms;
+      while (Date.now() < end && dlg) {
+        await new Promise((r) => setTimeout(r, 3000));
+        try { if (await check()) return true; } catch { /* keep waiting */ }
+      }
+      return false;
+    }
+    const githubState = async () => {
+      const r = await rpc('/connectors/status', { slug: 'github' });
+      return (r.body && r.body.connection && r.body.connection.status) || 'not_connected';
+    };
+
+    async function loadRepos() {
+      const r = await rpc('/kxweb/github/repos');
+      if (r.status !== 200) { const e = new Error((r.body && r.body.error) || 'GitHub didn’t answer'); e.status = r.status; throw e; }
+      return r.body.repos || [];
+    }
+
+    async function connectFlow(kind) {
+      const r = await rpc(kind === 'install' ? '/connectors/install' : '/connectors/connect', { slug: 'github' });
+      const url = r.body && (r.body.authorize_url || r.body.install_url);
+      if (!url || !/^https:\/\//.test(url)) {
+        message('GitHub didn’t open', (r.body && r.body.error) || 'Try again in a moment.', [{ label: 'Try again', run: () => openPicker() }]);
+        return;
+      }
+      window.open(url, '_blank', 'noopener,noreferrer');
+      message(kind === 'install' ? 'Choose repos on GitHub' : 'Finish on GitHub',
+        'A GitHub tab opened. Approve Kryex there and come back: this updates by itself.', [{ label: 'I’m done', run: () => openPicker() }]);
+      const done = await waitFor(async () => (kind === 'install' ? (await loadRepos()).length > 0 : (await githubState()) === 'connected'));
+      if (done && dlg) openPicker();
+    }
+
+    async function openPicker() {
+      frame(head('Your GitHub repos', 'Loading…') + '<div class="kxw-gh-load" aria-hidden="true"></div>');
+      let repos;
+      try {
+        repos = await loadRepos();
+      } catch (e) {
+        if (e.status === 403) {
+          let st = 'not_connected';
+          try { st = await githubState(); } catch { /* treat as not connected */ }
+          if (st === 'needs_install') {
+            return message('Choose which repos Kryex can use', 'Install the Kryex GitHub App on your account or organization and pick the repos.',
+              [{ label: 'Choose repos on GitHub', run: () => connectFlow('install') }]);
+          }
+          return message(st === 'reauth_required' ? 'Reconnect GitHub' : 'Connect GitHub to start',
+            'Kryex works on your GitHub repos in the Code tab. Connect your GitHub account, then pick a repo.',
+            [{ label: st === 'reauth_required' ? 'Reconnect GitHub' : 'Connect GitHub', run: () => connectFlow('connect') }]);
+        }
+        return message('Couldn’t load your repos', e.message, [{ label: 'Try again', run: () => openPicker() }]);
+      }
+      if (!repos.length) {
+        return message('No repos shared with Kryex yet', 'Choose the repos Kryex can work on, on GitHub.',
+          [{ label: 'Choose repos on GitHub', run: () => connectFlow('install') }]);
+      }
+      const box = frame(head('Choose a repo', 'Kryex clones it into your cloud machine. Your sessions are grouped by repo.')
+        + '<input class="input kxw-gh-search" type="search" placeholder="Search your repos…" aria-label="Search your repos">'
+        + '<div class="kxw-gh-list" role="listbox" aria-label="Your repos"></div>'
+        + '<button type="button" class="kxw-gh-more">Missing a repo? Choose which repos Kryex can use</button>');
+      wireClose(box);
+      const list = box.querySelector('.kxw-gh-list');
+      const render = (q) => {
+        const want = q.trim().toLowerCase();
+        const rows = repos.filter((x) => !want || x.full_name.toLowerCase().includes(want)).slice(0, 200);
+        list.innerHTML = rows.map((x) => `<button type="button" class="kxw-gh-row${x.full_name === shown ? ' current' : ''}" data-r="${esc(x.full_name)}" role="option">`
+          + `<span class="kxw-gh-name">${esc(x.full_name)}</span>${x.private ? '<span class="kxw-gh-tag">Private</span>' : ''}`
+          + `${x.description ? `<span class="kxw-gh-desc">${esc(x.description)}</span>` : ''}</button>`).join('')
+          || '<p class="kxw-gh-none">No repo matches.</p>';
+        list.querySelectorAll('[data-r]').forEach((b) => b.addEventListener('click', () => pick(b.dataset.r)));
+      };
+      const search = box.querySelector('.kxw-gh-search');
+      search.addEventListener('input', () => render(search.value));
+      box.querySelector('.kxw-gh-more').addEventListener('click', () => connectFlow('install'));
+      render('');
+      setTimeout(() => search.focus(), 0);
+    }
+
+    async function pick(fullName) {
+      frame(head(`Getting ${fullName}`, 'Cloning into your cloud machine. Large repos take a minute.') + '<div class="kxw-gh-load" aria-hidden="true"></div>');
+      try {
+        const r = await rpc('/kxweb/github/clone', { full_name: fullName });
+        if (r.status !== 200 || !r.body || !r.body.path) throw new Error((r.body && r.body.error) || 'Clone failed');
+        window.__kryexNewSession?.();                       // a fresh session first: an open conversation never moves
+        await window.__kryexSwitchWorkspace?.(r.body.path);
+        shown = repoOf(r.body.path); chip(); close();
+      } catch (e) {
+        message(`Couldn’t get ${fullName}`, e.message,
+          [{ label: 'Try again', run: () => pick(fullName) }, { label: 'Pick another repo', run: () => openPicker() }]);
+      }
+    }
+
+    window.__kxwOpenRepoPicker = openPicker;
+    // First thing in the Code tab: no repo yet -> connect GitHub / pick one (once the real machine is ready).
+    window.addEventListener('kryex:backend-ready', () => {
+      chip();
+      if (!shown && !fromSnapshot) setTimeout(() => { if (!shown && !dlg) openPicker(); }, 400);
+    });
+    document.addEventListener('DOMContentLoaded', chip, { once: true });
+  }
 
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [

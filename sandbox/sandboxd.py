@@ -33,6 +33,9 @@ from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
 from websockets.http11 import Request, Response
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kxgit  # noqa: E402  GitHub through Kryex Cloud's git proxy (no token on this machine)
+
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 DATA_KEY = os.environ.get("SANDBOX_DATA_KEY", "")
 BACKEND_DIR = os.environ.get("BACKEND_DIR", "/app/backend")
@@ -126,6 +129,10 @@ class Backend:
         env = self.env()
         for d in ("home", "roaming", "local", "logs", "workspace", "roaming/Kryex"):
             os.makedirs(f"{DATA_DIR}/{d}", exist_ok=True)
+        try:
+            await asyncio.to_thread(kxgit.setup)       # git -> Kryex Cloud's proxy for github.com (sandbox/kxgit.py)
+        except Exception as e:
+            log("git setup skipped:", type(e).__name__)
         # The device identity the broker assigned this cloud machine (Kryex Cloud checks the web credential in
         # KRYEX_APP_VERSION against the signed-in person AND this id). Written before the backend reads it.
         dev_id = os.environ.get("SANDBOX_DEVICE_ID", "")
@@ -300,6 +307,9 @@ async def handler(conn: ServerConnection):
             if not isinstance(obj, dict) or obj.get("command") not in ALLOWED_COMMANDS:
                 continue
             path = str(obj.get("path") or "")
+            if path.startswith("/kxweb/"):
+                asyncio.create_task(kxweb(client, obj))     # web-only calls sandboxd answers itself
+                continue
             if path in IDENTITY_PATHS:
                 # Who this cloud machine belongs to is decided by the web sign-in, never from inside it.
                 client.push(json.dumps({"id": obj.get("id"), "type": "response", "status": 403, "body": {
@@ -315,6 +325,22 @@ async def handler(conn: ServerConnection):
         client.stop()
         backend.last_activity = time.time()
         log(f"client {no} detached ({len(backend.clients)} open)")
+
+
+async def kxweb(client: "Client", obj: dict):
+    """/kxweb/github/repos -> the person's repos; /kxweb/github/clone {full_name} -> clone into /data/workspace."""
+    rid, path, body = obj.get("id"), str(obj.get("path") or ""), obj.get("body") or {}
+    try:
+        if path == "/kxweb/github/repos":
+            status, out = await kxgit.repos()
+        elif path == "/kxweb/github/clone" and isinstance(body, dict):
+            status, out = await kxgit.clone(str(body.get("full_name") or ""))
+        else:
+            status, out = 404, {"error": "unknown"}
+    except Exception as e:
+        status, out = 500, {"error": type(e).__name__}
+    if rid is not None:
+        client.push(json.dumps({"id": rid, "type": "response", "status": status, "body": out}))
 
 
 IDLE_EXIT_S = int(os.environ.get("IDLE_EXIT_S", "0") or 0)
