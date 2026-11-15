@@ -127,6 +127,7 @@ class Backend:
                 continue
             if not raw:
                 break
+            self.last_activity = time.time()              # the agent is working (even with no one watching)
             line = raw.decode("utf-8", "replace").strip()
             if not line:
                 continue
@@ -261,7 +262,23 @@ async def handler(conn: ServerConnection):
     finally:
         if backend.client is conn:
             backend.client = None
+            backend.last_activity = time.time()
         log("client detached")
+
+
+IDLE_EXIT_S = int(os.environ.get("IDLE_EXIT_S", "0") or 0)
+
+
+async def idle_watch():
+    """Stop the machine after IDLE_EXIT_S with no one connected AND the agent quiet: a finished pod costs nothing,
+    its disk (/data) stays, and the broker starts it again on the next visit. A long task keeps it alive."""
+    while True:
+        await asyncio.sleep(30)
+        if backend.client is None and time.time() - backend.last_activity > IDLE_EXIT_S:
+            log(f"idle for {IDLE_EXIT_S}s with no one connected: stopping (data is kept)")
+            await backend.stop()
+            os.kill(os.getpid(), signal.SIGTERM)
+            return
 
 
 async def main():
@@ -269,6 +286,8 @@ async def main():
         log("SANDBOX_TOKEN is not set: refusing to start")
         sys.exit(2)
     await backend.start()
+    if IDLE_EXIT_S > 0:
+        asyncio.create_task(idle_watch())
     stop = asyncio.get_running_loop().create_future()
     for s in (signal.SIGTERM, signal.SIGINT):
         try:

@@ -1,0 +1,62 @@
+# Cloud machines namespace (docs/SECURITY.md). Apply: kubectl apply -f deploy/k8s/machines.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: machines
+  labels:
+    pod-security.kubernetes.io/enforce: restricted      # non-root, no privilege escalation, caps dropped, seccomp
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Hard ceiling on what this namespace can ever run, whatever the broker does: bounds cost and blast radius.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: machines-ceiling
+  namespace: machines
+spec:
+  hard:
+    pods: "60"
+    requests.cpu: "60"
+    requests.memory: 120Gi
+    persistentvolumeclaims: "5000"
+    requests.storage: 50Ti
+---
+# Nothing reaches a machine except the broker's own subnet (Cloud Run Direct VPC egress), on sandboxd's port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: machines-ingress
+  namespace: machines
+spec:
+  podSelector:
+    matchLabels: { app: kryex-machine }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.60.16.0/26 }               # kryex-web-broker subnet
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+# Machines may reach the public internet (models, GitHub, package registries) and DNS -- nothing private:
+# no metadata server (169.254.169.254), no cluster or VPC addresses, no other machine.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: machines-egress
+  namespace: machines
+spec:
+  podSelector:
+    matchLabels: { app: kryex-machine }
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 127.0.0.0/8]
+    - to:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+          podSelector: { matchLabels: { k8s-app: kube-dns } }
+        - ipBlock: { cidr: 169.254.20.10/32 }             # NodeLocal DNSCache
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
