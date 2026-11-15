@@ -244,7 +244,12 @@ async def healthz(_):
 
 
 async def root(request):
-    raise web.HTTPFound("/chat" if current_user(request) else "/signin")
+    """Signed in: straight into the app. Signed out: the sign-in page itself, answered here with a 200, so the
+    page's canonical (https://app.kryexlabs.com/) is a URL that doesn't redirect. /signin serves the same page
+    (the app's own redirects use /signin?next=...) and declares the same canonical."""
+    if current_user(request):
+        raise web.HTTPFound("/chat")
+    return await signin_page(request)
 
 
 ROBOTS = ("User-agent: *\nAllow: /$\nAllow: /signin\nDisallow: /chat\nDisallow: /code\nDisallow: /api/\n"
