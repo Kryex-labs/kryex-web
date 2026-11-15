@@ -22,3 +22,13 @@ docker run --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privile
   -v kx-data:/data -p 127.0.0.1:18080:8080 -e SANDBOX_TOKEN=test-token-123 -e SANDBOX_DATA_KEY=<base64 32 bytes> kryex-sandbox:dev
 python sandbox/test_sandboxd.py
 ```
+
+## TRUSTED_PROXY_HOPS (must match what sits in front of the broker)
+
+The broker reads the browser's real address as the entry `TRUSTED_PROXY_HOPS` from the RIGHT of X-Forwarded-For
+(broker/security.py). That address is reported to Kryex Cloud as the person's network (presence, free-model rules),
+so getting it wrong lets a browser choose its own IP with a forged header.
+
+- Cloud Run directly (today): `TRUSTED_PROXY_HOPS=1`.
+- An external HTTPS load balancer in front of Cloud Run: change it to `2` in the same release, then re-check live
+  that a request with `X-Forwarded-For: 1.2.3.4` still records the real address in `kryex.web_presence`.
