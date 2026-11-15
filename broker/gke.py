@@ -38,7 +38,10 @@ KRYEX_CLOUD_URL = os.environ.get("KRYEX_CLOUD_URL", "https://auth.kryexlabs.com"
 
 class K8s:
     def __init__(self):
-        self.creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+        # userinfo.email: GKE then knows the broker by its service-account EMAIL (which the RBAC binding names);
+        # without it the cluster sees only a numeric id and refuses everything.
+        self.creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform",
+                                                    "https://www.googleapis.com/auth/userinfo.email"])
         ca = tempfile.NamedTemporaryFile(delete=False, suffix=".pem")
         ca.write(base64.b64decode(CLUSTER_CA_B64))
         ca.close()

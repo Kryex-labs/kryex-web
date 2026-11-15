@@ -1,8 +1,8 @@
 """Kryex web broker — the only public service of app.kryexlabs.com (docs/ARCHITECTURE.md, docs/SECURITY.md).
 
   GET  /signin, /api/me                 the sign-in page and who is signed in
-  POST /api/signin, /api/signup, /api/verify, /api/signout
-                                        Kryex accounts (Supabase), the same as Kryex Code desktop
+  POST /api/auth/collect, /api/signout
+                                        Kryex accounts through Kryex Cloud's own sign-in page (the same as the desktop)
   GET  /chat, /code                     the Kryex Code app (build/web) for the signed-in person
   GET  /ws                              the app's live connection, relayed to that person's own cloud machine
   GET  /healthz
@@ -129,16 +129,6 @@ def set_session_cookie(resp: web.Response, payload: dict):
                     httponly=True, secure=PROD, samesite="Lax")
 
 
-async def supabase(path: str, body: dict) -> tuple[int, dict]:
-    headers = {"apikey": SUPABASE_ANON_KEY, "Content-Type": "application/json"}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
-        async with s.post(f"{SUPABASE_URL}{path}", json=body, headers=headers) as r:
-            try:
-                return r.status, await r.json(content_type=None)
-            except Exception:
-                return r.status, {}
-
-
 async def machine_control(endpoint, payload: dict, timeout: float = 90) -> dict:
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
         async with s.ws_connect(f"{endpoint.ws_url}/control",
@@ -196,7 +186,7 @@ async def signin_page(request):
         raise web.HTTPFound("/chat")
     return web.FileResponse(STATIC_DIR / "signin.html", headers={"Cache-Control": "no-store", "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
-        "font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; "
+        f"font-src https://fonts.gstatic.com; connect-src 'self' {KRYEX_CLOUD_URL}; img-src 'self' data:; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")})
 
 
@@ -232,49 +222,47 @@ async def api_me(request):
     return web.json_response({"ok": True, "email": u["email"]}) if u else json_error(401, "Signed out.")
 
 
-async def api_signin(request):
+STATE_RE = re.compile(r"^w_[A-Za-z0-9_-]{20,60}$")       # a web sign-in state from /auth/session/init?client=web
+POLL_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{30,60}$")
+
+
+async def api_auth_collect(request):
+    """The browser started a Kryex sign-in (/auth/session/init?client=web&bind=1, on ITS network) and opened Kryex
+    Cloud's own sign-in page in a popup (Turnstile, Google, GitHub, email). This collects the result server-side with
+    the single-use collect key, so the session never passes through page script, verifies it with Supabase, signs the
+    person's cloud machine in, and sets our cookie. Long-polls up to ~20 s; the page calls again while it waits."""
     if (r := _guard(request)) is not None:
         return r
     body = await read_json(request)
-    email, password = str((body or {}).get("email", "")).strip().lower(), str((body or {}).get("password", ""))
-    if not EMAIL_RE.match(email) or not (1 <= len(password) <= 200):
-        return json_error(400, "Enter your email and password.")
-    if (r := limited(f"email:{email}:signin", 8, 600)) is not None:
+    state, key = str((body or {}).get("state", "")), str((body or {}).get("poll_key", ""))
+    if not STATE_RE.match(state) or not POLL_KEY_RE.match(key):
+        return json_error(400, "Start the sign-in again.")
+    if (r := limited(f"ip:{client_ip(request)}:collect", 120, 600)) is not None:
         return r
-    status, sb = await supabase("/auth/v1/token?grant_type=password", {"email": email, "password": password})
-    if status != 200:
-        return json_error(401, "That email and password don't match a Kryex account.")
-    return await finish_signin(request, sb)
-
-
-async def api_signup(request):
-    if (r := _guard(request)) is not None:
-        return r
-    body = await read_json(request)
-    email, password = str((body or {}).get("email", "")).strip().lower(), str((body or {}).get("password", ""))
-    if not EMAIL_RE.match(email) or not (8 <= len(password) <= 200):
-        return json_error(400, "Enter an email and a password of at least 8 characters.")
-    if (r := limited(f"email:{email}:signup", 3, 3600)) is not None:
-        return r
-    status, sb = await supabase("/auth/v1/signup", {"email": email, "password": password})
-    if status >= 500:
-        return json_error(502, "Couldn't create the account right now. Please try again.")
-    # Same answer whether or not the address already has an account (no account enumeration).
-    return web.json_response({"ok": True, "verify": True})
-
-
-async def api_verify(request):
-    if (r := _guard(request)) is not None:
-        return r
-    body = await read_json(request)
-    email, code = str((body or {}).get("email", "")).strip().lower(), str((body or {}).get("code", "")).strip()
-    if not EMAIL_RE.match(email) or not re.fullmatch(r"\d{6,10}", code):
-        return json_error(400, "Enter the code from the email.")
-    if (r := limited(f"email:{email}:verify", 6, 600)) is not None:
-        return r
-    status, sb = await supabase("/auth/v1/verify", {"type": "signup", "email": email, "token": code})
-    if status != 200:
-        return json_error(401, "That code isn't right or has expired.")
+    deadline = time.monotonic() + 20
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as s:
+        while time.monotonic() < deadline:
+            try:
+                async with s.get(f"{KRYEX_CLOUD_URL}/auth/oauth/poll", params={"state": state, "poll_key": key}) as r:
+                    j = await r.json(content_type=None) if r.status == 200 else {}
+            except Exception:
+                j = {}
+            if j.get("ok") and j.get("access_token"):
+                break
+            if j.get("final"):
+                return json_error(401, str(j.get("error") or "The sign-in didn't complete."))
+            await asyncio.sleep(1.5)
+        else:
+            return web.json_response({"ok": False, "pending": True})
+        # Never trust handed-over tokens blindly: ask Supabase who they belong to.
+        async with s.get(f"{SUPABASE_URL}/auth/v1/user", headers={
+                "apikey": SUPABASE_ANON_KEY, "Authorization": f"Bearer {j['access_token']}"}) as r:
+            user = await r.json(content_type=None) if r.status == 200 else None
+    if not isinstance(user, dict) or not user.get("id"):
+        return json_error(401, "That sign-in couldn't be verified. Please try again.")
+    sb = {"access_token": j["access_token"], "refresh_token": j.get("refresh_token", ""),
+          "expires_in": j.get("expires_in") or 3600, "token_type": "bearer",
+          "user": {"id": user["id"], "email": user.get("email", "")}}
     return await finish_signin(request, sb)
 
 
@@ -374,9 +362,7 @@ def build_app() -> web.Application:
     app.router.add_get("/code", app_page)
     app.router.add_get("/ws", ws_relay)
     app.router.add_get("/api/me", api_me)
-    app.router.add_post("/api/signin", api_signin)
-    app.router.add_post("/api/signup", api_signup)
-    app.router.add_post("/api/verify", api_verify)
+    app.router.add_post("/api/auth/collect", api_auth_collect)
     app.router.add_post("/api/signout", api_signout)
     if not PROD and os.environ.get("DEV_USER"):
         app.router.add_post("/api/dev-signin", api_dev_signin)

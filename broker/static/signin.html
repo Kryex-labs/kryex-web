@@ -13,35 +13,12 @@
 <body>
 <main class="card" aria-labelledby="title">
   <div class="brand"><span class="mark" aria-hidden="true">K</span>Kryex</div>
-
-  <form id="f-signin" class="step" novalidate>
-    <h1 id="title">Sign in to Kryex</h1>
-    <p class="sub">Kryex Code in your browser. Same account as the desktop app.</p>
-    <label>Email<input name="email" type="email" autocomplete="email" required></label>
-    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit" class="primary">Sign in</button>
-    <p class="alt">New to Kryex? <button type="button" class="link" data-go="f-signup">Create an account</button></p>
-  </form>
-
-  <form id="f-signup" class="step" novalidate hidden>
-    <h1>Create your Kryex account</h1>
-    <p class="sub">We'll email you a code to confirm it's you.</p>
-    <label>Email<input name="email" type="email" autocomplete="email" required></label>
-    <label>Password<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
-    <button type="submit" class="primary">Create account</button>
-    <p class="alt">Have an account? <button type="button" class="link" data-go="f-signin">Sign in</button></p>
-  </form>
-
-  <form id="f-verify" class="step" novalidate hidden>
-    <h1>Check your email</h1>
-    <p class="sub">Enter the code we sent to <b id="v-email"></b>.</p>
-    <label>Code<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required></label>
-    <button type="submit" class="primary">Confirm</button>
-    <p class="alt"><button type="button" class="link" data-go="f-signin">Back to sign in</button></p>
-  </form>
-
+  <h1 id="title">Kryex Code, in your browser</h1>
+  <p class="sub">Sign in with your Kryex account — the same one as the desktop app. New here? You can create one on the next screen.</p>
+  <button type="button" id="go" class="primary">Sign in to Kryex</button>
+  <p id="status" class="status" role="status" hidden></p>
   <div id="err" class="err" role="alert" hidden></div>
-  <p class="fine">By continuing you agree to the <a href="https://www.kryexlabs.com/terms" target="_blank" rel="noopener">Terms</a> and <a href="https://www.kryexlabs.com/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</p>
+  <p class="fine">Sign-in happens on Kryex's own page (Google, GitHub or email). By continuing you agree to the <a href="https://www.kryexlabs.com/terms" target="_blank" rel="noopener">Terms</a> and <a href="https://www.kryexlabs.com/privacy" target="_blank" rel="noopener">Privacy Policy</a>.</p>
 </main>
 </body>
 </html>

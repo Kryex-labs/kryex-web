@@ -1,71 +1,67 @@
-/* Sign-in for app.kryexlabs.com. Talks only to this origin's /api/*; the session lives in an HttpOnly cookie
-   this script never sees. */
+/* Sign-in for app.kryexlabs.com — the same hardened Kryex sign-in the desktop app uses (Cloudflare check,
+   Google, GitHub, email), on Kryex Cloud's own page.
+
+   1. This browser starts the sign-in at Kryex Cloud (so it is tied to the visitor's own network) and asks for a
+      collect key (bind=1): only whoever holds it can collect the result.
+   2. Kryex Cloud's sign-in page opens in a popup; it closes itself when done.
+   3. Our server collects the session with the key (it never passes through this page), verifies it, starts the
+      person's cloud machine, and sets an HttpOnly cookie. Then we go to the app. */
 (() => {
   'use strict';
+  const KRYEX = 'https://auth.kryexlabs.com';
   const $ = (s) => document.querySelector(s);
-  const err = $('#err');
-  let pendingEmail = '';
-
+  const go = $('#go'), status = $('#status'), err = $('#err');
   const next = (() => {
     const n = new URLSearchParams(location.search).get('next') || '/chat';
     return /^\/(chat|code)$/.test(n) ? n : '/chat';             // only our own pages (no open redirect)
   })();
+  let busy = false;
 
-  function show(id) {
-    document.querySelectorAll('.step').forEach((f) => { f.hidden = f.id !== id; });
-    err.hidden = true;
-    document.querySelector(`#${id} input`)?.focus();
+  function say(text) { status.textContent = text; status.hidden = !text; }
+  function fail(text) {
+    err.textContent = text; err.hidden = !text;
+    if (text) { say(''); go.disabled = false; busy = false; }
   }
-  function fail(text) { err.textContent = text; err.hidden = false; }
 
-  async function post(path, body) {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 45000);              // the first sign-in starts a cloud machine
+  go.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true; go.disabled = true; fail('');
+    // Open the window now, inside the click, so pop-up blockers allow it; point it at the sign-in page next.
+    const w = window.open('about:blank', 'kryex-signin', 'popup,width=480,height=720');
+    let init;
     try {
-      const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body), credentials: 'same-origin', signal: ctl.signal });
-      const j = await r.json().catch(() => ({}));
-      return { ok: r.ok && j.ok, status: r.status, j };
+      const r = await fetch(`${KRYEX}/auth/session/init?client=web&bind=1`, { method: 'POST' });
+      init = await r.json();
+      if (!r.ok || !init.state || !init.poll_key) throw new Error(init.detail || 'start failed');
     } catch {
-      return { ok: false, status: 0, j: { error: ctl.signal.aborted ? 'That took too long. Please try again.' : "Couldn't reach Kryex. Check your connection." } };
-    } finally { clearTimeout(t); }
-  }
+      try { w && w.close(); } catch { /* */ }
+      fail("Couldn't reach Kryex sign-in. Check your connection and try again.");
+      return;
+    }
+    const url = `${KRYEX}/auth/login?state=${encodeURIComponent(init.state)}`;
+    if (w && !w.closed) {
+      w.location = url;
+      say('Finish signing in in the Kryex window…');
+    } else {
+      say('Your browser blocked the sign-in window. ');
+      const a = document.createElement('a');
+      a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Open the sign-in page';
+      status.appendChild(a);
+    }
 
-  function busy(form, on, label) {
-    const b = form.querySelector('button[type=submit]');
-    b.disabled = on;
-    if (on) { b.dataset.label = b.textContent; b.textContent = label; } else if (b.dataset.label) b.textContent = b.dataset.label;
-  }
-
-  document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => show(b.dataset.go)));
-
-  $('#f-signin').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = e.currentTarget;
-    busy(f, true, 'Starting your cloud machine…');
-    const r = await post('/api/signin', { email: f.email.value, password: f.password.value });
-    busy(f, false);
-    if (r.ok) location.replace(next); else fail(r.j.error || 'Sign-in failed. Please try again.');
-  });
-
-  $('#f-signup').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = e.currentTarget;
-    busy(f, true, 'Creating…');
-    const r = await post('/api/signup', { email: f.email.value, password: f.password.value });
-    busy(f, false);
-    if (!r.ok) { fail(r.j.error || "Couldn't create the account."); return; }
-    pendingEmail = f.email.value.trim();
-    $('#v-email').textContent = pendingEmail;
-    show('f-verify');
-  });
-
-  $('#f-verify').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const f = e.currentTarget;
-    busy(f, true, 'Starting your cloud machine…');
-    const r = await post('/api/verify', { email: pendingEmail, code: f.code.value });
-    busy(f, false);
-    if (r.ok) location.replace(next); else fail(r.j.error || "That code didn't work.");
+    const until = Date.now() + 10 * 60 * 1000;                 // a sign-in may take a while (email codes)
+    while (Date.now() < until) {
+      let r, j;
+      try {
+        r = await fetch('/api/auth/collect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin', body: JSON.stringify({ state: init.state, poll_key: init.poll_key }) });
+        j = await r.json().catch(() => ({}));
+      } catch { await new Promise((ok) => setTimeout(ok, 2000)); continue; }
+      if (r.ok && j.ok) { say('Starting your Kryex cloud machine…'); location.replace(next); return; }
+      if (j.pending) { if (w && w.closed && !j.ok) say('Waiting for the sign-in to finish…'); continue; }
+      fail(j.error || 'Sign-in failed. Please try again.');
+      return;
+    }
+    fail('The sign-in timed out. Please try again.');
   });
 })();
