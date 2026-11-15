@@ -35,6 +35,7 @@ from websockets.http11 import Request, Response
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kxgit  # noqa: E402  GitHub through Kryex Cloud's git proxy (no token on this machine)
+import kxbrowser  # noqa: E402  the Code tab's browser: headless Chromium on this machine
 
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 DATA_KEY = os.environ.get("SANDBOX_DATA_KEY", "")
@@ -76,7 +77,7 @@ class Client:
         if self.q.qsize() >= self.QUEUE_MAX:
             self.dead = True
             log("a tab fell too far behind: disconnecting it (it will reconnect)")
-            asyncio.create_task(self.conn.close(4408, "Reconnecting: this tab fell behind."))
+            _keep(self.conn.close(4408, "Reconnecting: this tab fell behind."))
             return
         self.q.put_nowait(text)
 
@@ -156,7 +157,7 @@ class Backend:
         # (the desktop's Electron does the same with the OS keychain).
         await self.write({"type": "local_key", "key": DATA_KEY or None, "source": "kryex-web",
                           "problem": "" if DATA_KEY else "keystore-unavailable"})
-        asyncio.create_task(self.pump(self.proc))
+        _keep(self.pump(self.proc))
         log("backend started, pid", self.proc.pid)
 
     async def write(self, obj: dict):
@@ -254,6 +255,11 @@ def _authorized(headers: Headers) -> bool:
 
 
 def process_request(conn: ServerConnection, request: Request) -> Response | None:
+    # Only the broker talks to sandboxd, and it is not a browser: anything carrying a browser Origin is a web page --
+    # e.g. one opened in this machine's own Code-tab browser (sandbox/kxbrowser.py) -- and is refused before the token
+    # check. (The token is required on top; a page can't set an Authorization header on a WebSocket anyway.)
+    if request.headers.get("Origin") is not None:
+        return conn.respond(403, "forbidden\n")
     if request.path == "/healthz":
         return conn.respond(200, "ok\n")
     if request.path not in ("/ws", "/control"):
@@ -308,7 +314,7 @@ async def handler(conn: ServerConnection):
                 continue
             path = str(obj.get("path") or "")
             if path.startswith("/kxweb/"):
-                asyncio.create_task(kxweb(client, obj))     # web-only calls sandboxd answers itself
+                _keep(kxweb(client, obj))                   # web-only calls sandboxd answers itself
                 continue
             if path in IDENTITY_PATHS:
                 # Who this cloud machine belongs to is decided by the web sign-in, never from inside it.
@@ -327,11 +333,24 @@ async def handler(conn: ServerConnection):
         log(f"client {no} detached ({len(backend.clients)} open)")
 
 
+_tasks: set = set()
+
+
+def _keep(coro):
+    """A background task with a reference (an unreferenced pending task can be garbage-collected mid-flight)."""
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+    return task
+
+
 async def kxweb(client: "Client", obj: dict):
     """/kxweb/github/clone {full_name}: clone (or fetch) a repo the person allowed, into /data/workspace."""
     rid, path, body = obj.get("id"), str(obj.get("path") or ""), obj.get("body") or {}
     try:
-        if path == "/kxweb/github/clone" and isinstance(body, dict):
+        if path.startswith("/kxweb/browser/") and isinstance(body, dict):
+            status, out = await kxbrowser.handle(browser, path, body)
+        elif path == "/kxweb/github/clone" and isinstance(body, dict):
             status, out = await kxgit.clone(str(body.get("full_name") or ""))
         else:
             status, out = 404, {"error": "unknown"}
@@ -340,6 +359,15 @@ async def kxweb(client: "Client", obj: dict):
     if rid is not None:
         client.push(json.dumps({"id": rid, "type": "response", "status": status, "body": out}))
 
+
+def _browser_push(event: dict):
+    """Browser events (loads, title, console, live screen frames) go to every open tab of this person."""
+    text = json.dumps(event)
+    for c in list(backend.clients.values()):
+        c.push(text)
+
+
+browser = kxbrowser.Browser(_browser_push)
 
 IDLE_EXIT_S = int(os.environ.get("IDLE_EXIT_S", "0") or 0)
 
@@ -362,7 +390,7 @@ async def main():
         sys.exit(2)
     await backend.start()
     if IDLE_EXIT_S > 0:
-        asyncio.create_task(idle_watch())
+        _keep(idle_watch())
     stop = asyncio.get_running_loop().create_future()
     for s in (signal.SIGTERM, signal.SIGINT):
         try:

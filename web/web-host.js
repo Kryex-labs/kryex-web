@@ -154,6 +154,7 @@
       if (typeof ev.data !== 'string') return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg && msg.type === 'kx_browser') { browserEvent(msg); return; }
       if (msg && msg.type === 'host_event' && msg.event === 'backend-ready') {
         ready = true;
         if (fromSnapshot) { fromSnapshot = false; banner(''); }   // live now: every module reloads on this event
@@ -225,6 +226,171 @@
     }
   }
 
+  /* ── The Code tab's browser: a <webview> backed by Chromium on the cloud machine ─────────────────────
+     browser.js (tabs, address bar, every agent browser tool) drives an Electron <webview> on the desktop. Here every
+     element created as <webview> gets the few things browser.js uses -- src, executeJavaScript, capturePage, getURL,
+     back / forward / reload, getWebContentsId (for window.kryex.browser.cdp) and the load / navigate / title / console
+     events -- forwarded to a real headless Chromium on the person's cloud machine (sandbox/kxbrowser.py, rpc
+     /kxweb/browser/*). It stays a <webview> tag (browser.js's styles and selectors keep working; a custom element
+     can't be named "webview"), shows that browser's live screen, and passes the person's clicks and typing to it. */
+  const BROWSER_ON = MODE === 'code';
+  const views = new Map();               // key -> element
+  const viewsById = new Map();           // webContentsId -> element
+  let nextViewId = 1;
+  const brpc = (op, body) => (window.__rpc ? window.__rpc('POST', `/kxweb/browser/${op}`, body || {})
+    : Promise.reject(new Error('The cloud machine isn’t connected yet.'))).then((r) => {
+    if (r.status !== 200 || (r.body && r.body.ok === false)) throw new Error((r.body && r.body.error) || 'The cloud browser didn’t answer.');
+    return r.body || {};
+  });
+  function browserEvent(msg) {
+    const el = views.get(msg.key);
+    if (el && el._kxEvent) el._kxEvent(msg);
+  }
+
+  function makeWebview(el) {
+    const key = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    const id = nextViewId++;
+    let url = '', back = false, fwd = false, opened = null, cast = false, size = { w: 0, h: 0 }, img = null, ro = null;
+    views.set(key, el); viewsById.set(id, el);
+    const setAttr = el.setAttribute.bind(el);
+    const open = () => {
+      if (!opened) { opened = brpc('open', { key }).catch((e) => { opened = null; throw e; }); opened.then(() => resize(), () => {}); }
+      return opened;
+    };
+    const fail = (u, e) => el.dispatchEvent(Object.assign(new Event('did-fail-load'),
+      { errorCode: -2, errorDescription: e.message, validatedURL: u, isMainFrame: true }));
+    const go = (u) => { if (u && u !== url) open().then(() => brpc('navigate', { key, url: u })).catch((e) => fail(u, e)); };
+    function resize() {
+      const r = el.getBoundingClientRect();
+      const w = Math.round(r.width), h = Math.round(r.height);
+      const visible = w > 40 && h > 40 && el.isConnected;
+      if (!opened) return;                                // after the tab is open (mount and open() call back here)
+      if (visible && (Math.abs(w - size.w) > 2 || Math.abs(h - size.h) > 2)) {
+        size = { w, h };
+        // The page lays out at the panel's size, like the desktop's webview does.
+        opened.then(() => brpc('cdp', { key, method: 'Emulation.setDeviceMetricsOverride',
+          params: { width: w, height: h, deviceScaleFactor: 1, mobile: false } })).catch(() => { size = { w: 0, h: 0 }; });
+      }
+      if (visible !== cast) {
+        cast = visible;
+        opened.then(() => brpc('cast', { key, on: visible, w: Math.max(w, 320), h: Math.max(h, 240) })).catch(() => { cast = false; });
+      }
+    }
+    function mount() {
+      if (!img) {
+        img = document.createElement('img');
+        img.alt = ''; img.draggable = false; img.tabIndex = 0;
+        img.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;object-position:top left;'
+          + 'background:#fff;user-select:none;outline:none';
+        el.appendChild(img);
+        wireInput();
+        ro = new ResizeObserver(resize);
+        ro.observe(el);
+      }
+      const view = el.parentElement;
+      if (view && !view.querySelector('.kxw-br-note')) {
+        const note = document.createElement('div');
+        note.className = 'kxw-br-note';
+        note.textContent = 'This browser runs on your cloud machine. Sign-ins here are temporary: they’re cleared when the browser closes.';
+        view.appendChild(note);
+      }
+      open().catch(() => {});
+      resize();
+    }
+    function unmount() {
+      setTimeout(() => {                               // moved, not removed: browser.js re-parents tabs
+        if (el.isConnected) return;
+        ro?.disconnect();
+        views.delete(key); viewsById.delete(id);
+        brpc('close', { key }).catch(() => {});
+      }, 0);
+    }
+    function wireInput() {
+      const at = (e) => {
+        const r = img.getBoundingClientRect();
+        const sx = (size.w || r.width) / r.width, sy = (size.h || r.height) / r.height;
+        return { x: Math.round((e.clientX - r.left) * sx), y: Math.round((e.clientY - r.top) * sy) };
+      };
+      const mouse = (type, e, extra) => brpc('cdp', { key, method: 'Input.dispatchMouseEvent',
+        params: { type, ...at(e), button: 'left', clickCount: 1, ...(extra || {}) } }).catch(() => {});
+      img.addEventListener('mousedown', (e) => { img.focus(); mouse('mousePressed', e); e.preventDefault(); });
+      img.addEventListener('mouseup', (e) => mouse('mouseReleased', e));
+      let last = 0;
+      img.addEventListener('mousemove', (e) => { const now = Date.now(); if (now - last > 80) { last = now; mouse('mouseMoved', e, { button: 'none' }); } });
+      img.addEventListener('wheel', (e) => { e.preventDefault(); mouse('mouseWheel', e, { button: 'none', deltaX: e.deltaX, deltaY: e.deltaY }); }, { passive: false });
+      img.addEventListener('keydown', (e) => {
+        if (e.metaKey || (e.ctrlKey && /^[a-z]$/i.test(e.key) && !['a', 'c', 'v', 'x', 'z'].includes(e.key.toLowerCase()))) return;
+        e.preventDefault();
+        if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
+          brpc('cdp', { key, method: 'Input.insertText', params: { text: e.key } }).catch(() => {});
+          return;
+        }
+        const p = { key: e.key, code: e.code, windowsVirtualKeyCode: e.keyCode, modifiers: (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.shiftKey ? 8 : 0) };
+        brpc('cdp', { key, method: 'Input.dispatchKeyEvent', params: { type: 'keyDown', ...p } })
+          .then(() => brpc('cdp', { key, method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', ...p } })).catch(() => {});
+      });
+      img.addEventListener('paste', (e) => {
+        const t = e.clipboardData?.getData('text'); if (!t) return;
+        e.preventDefault(); brpc('cdp', { key, method: 'Input.insertText', params: { text: t } }).catch(() => {});
+      });
+    }
+    Object.defineProperty(el, 'src', { configurable: true, get: () => el.getAttribute('src') || '', set: (v) => el.setAttribute('src', v) });
+    el.setAttribute = (name, value) => { setAttr(name, value); if (String(name).toLowerCase() === 'src') go(String(value)); };
+    Object.assign(el, {
+      _key: key, _open: open, _mount: mount, _unmount: unmount,
+      _kxEvent(m) {
+        if (m.event === 'frame') { if (m.data && img) img.src = `data:image/jpeg;base64,${m.data}`; return; }
+        if ('canGoBack' in m) back = !!m.canGoBack;
+        if ('canGoForward' in m) fwd = !!m.canGoForward;
+        if (m.url) { url = m.url; if (el.getAttribute('src') !== m.url) setAttr('src', m.url); }
+        const ev = new Event(m.event);
+        for (const k of ['url', 'title', 'level', 'message', 'line', 'sourceId', 'errorCode', 'errorDescription', 'validatedURL', 'isMainFrame']) {
+          if (k in m) ev[k] = m[k];
+        }
+        el.dispatchEvent(ev);
+      },
+      // ── the Electron <webview> API browser.js uses ──
+      getWebContentsId: () => id,
+      getURL: () => url,
+      canGoBack: () => back,
+      canGoForward: () => fwd,
+      goBack: () => { brpc('back', { key }).catch(() => {}); },
+      goForward: () => { brpc('forward', { key }).catch(() => {}); },
+      reload: () => { brpc('reload', { key }).catch(() => {}); },
+      reloadIgnoringCache: () => { brpc('reload', { key, ignore_cache: true }).catch(() => {}); },
+      openDevTools: () => { banner('Developer tools for the cloud browser are in Kryex Code desktop.'); setTimeout(() => banner(''), 2600); },
+      executeJavaScript: async (code) => { await open(); return (await brpc('eval', { key, code: String(code) })).value; },
+      capturePage: async () => {
+        await open();
+        const r = await brpc('capture', { key });
+        const data = r.data || '';
+        return { isEmpty: () => !data, getSize: () => ({ width: r.width || 0, height: r.height || 0 }),
+                 toDataURL: () => `data:image/png;base64,${data}`, toPNG: () => data };
+      },
+    });
+    return el;
+  }
+
+  if (BROWSER_ON) {
+    const create = document.createElement.bind(document);
+    document.createElement = function (tag, opts) {
+      const el = create(tag, opts);
+      return String(tag).toLowerCase() === 'webview' ? makeWebview(el) : el;
+    };
+    // Attach / detach: browser.js inserts, moves and removes tabs; one observer for all of them.
+    const walk = (node, fn) => {
+      if (node.nodeType !== 1) return;
+      if (node.tagName === 'WEBVIEW' && node._mount) fn(node);
+      node.querySelectorAll?.('webview').forEach((w) => w._mount && fn(w));
+    };
+    new MutationObserver((records) => {
+      for (const r of records) {
+        r.addedNodes.forEach((n) => walk(n, (w) => w._mount()));
+        r.removedNodes.forEach((n) => walk(n, (w) => w._unmount()));
+      }
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+
   /* ── window.kryex: what Electron's preload provides ─────────────────── */
   const ok = (v) => Promise.resolve(v);
   const noop = () => {};
@@ -256,8 +422,13 @@
     file: { listEditors: () => ok([]), openIn: () => ok(false), revealInExplorer: () => ok(false) },
     attach: { pickFiles: () => ok([]), pickFolder: () => ok(null), readImage: () => ok(null), saveAs: () => ok(null) },
     browser: {
-      cdp: () => ok(null), settings: () => ok({}), setCookieMode: () => ok(true), clearData: () => ok(true),
-      siteData: () => ok({}), clearSite: () => ok(true), extensions: () => ok([]), addExtension: () => ok(null),
+      cdp: (id, method, params) => {
+        const el = viewsById.get(id);
+        if (!el) return Promise.reject(new Error('That browser tab is closed.'));
+        return el._open().then(() => brpc('cdp', { key: el._key, method, params: params || {} })).then((r) => r.result);
+      },
+      settings: () => ok({}), setCookieMode: () => ok(true), clearData: () => brpc('clear').then(() => true),
+      siteData: () => ok({}), clearSite: () => brpc('clear').then(() => true), extensions: () => ok([]), addExtension: () => ok(null),
       removeExtension: () => ok(true), installFromStore: () => ok(null), setLanguage: () => ok(true),
       zoomFactor: () => ok(1), saveImage: () => ok(null),
     },
@@ -384,11 +555,12 @@
       + (shown ? '<button type="button" class="btn btn-icon kxw-gh-x" aria-label="Close">×</button>' : '') + '</div>';
     function wireClose(box) { box.querySelector('.kxw-gh-x')?.addEventListener('click', close); }
 
-    function message(title, sub, actions) {
+    function message(title, sub, actions, focus) {
       const box = frame(head(title, sub) + `<div class="kxw-gh-actions">${actions.map((a, i) =>
         `<button type="button" class="btn ${i === 0 ? 'btn-primary' : 'btn-outline'}" data-i="${i}">${esc(a.label)}</button>`).join('')}</div>`);
       wireClose(box);
       box.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => actions[+b.dataset.i].run(b)));
+      if (focus != null) setTimeout(() => box.querySelector(`[data-i="${focus}"]`)?.focus(), 0);
     }
 
     async function waitFor(check, ms = 180000) {
@@ -511,11 +683,14 @@
       if (!g) return;
       asking = true;
       const done = () => { asking = false; close(); };
-      message(`Allow this cloud machine to use ${g.repo}?`,
-        'Kryex asked for this repo in a session. Allow it, and Kryex can clone it on your cloud machine and try again.',
-        [{ label: 'Allow (read-only)', run: async () => { try { await allow(g.repo, false); } finally { done(); } } },
-         { label: 'Allow with push', run: async () => { try { await allow(g.repo, true); } finally { done(); } } },
-         { label: 'Not now', run: async () => { dismissed.add(g.repo); try { await allow(g.repo, false, false); } catch { /* ignore */ } done(); } }]);
+      // The one place a prompt-injected session could try to reach another repo: say plainly who is asking, allow
+      // read-only only (push is a separate choice in the repo picker), one repo at a time, "Not now" focused.
+      message(`Your cloud machine is asking to use ${g.repo}`,
+        `Something running in a Kryex session on your cloud machine tried to use the GitHub repo ${g.repo}. Allow it only if you `
+          + 'asked Kryex to work on that repo. It gets read-only access; you can allow pushing later from the repo picker.',
+        [{ label: `Allow ${g.repo} (read-only)`, run: async () => { try { await allow(g.repo, false); } finally { done(); } } },
+         { label: 'Not now', run: async () => { dismissed.add(g.repo); try { await allow(g.repo, false, false); } catch { /* ignore */ } done(); } }],
+        1);
     }
     setInterval(checkRequests, 15000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRequests(); });
@@ -531,7 +706,7 @@
 
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [
-    ['#toggle-browser', 'The built-in browser runs in Kryex Code desktop.'],
+    ...(MODE === 'code' ? [] : [['#toggle-browser', 'The built-in browser is in the Code tab.']]),
     ['#mic-btn', 'Voice input is in Kryex Code desktop.'],
   ];
   document.addEventListener('click', (e) => {

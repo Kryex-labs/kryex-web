@@ -77,7 +77,6 @@ html[data-kx-mode="code"] .kxw-tabs a[data-mode="code"] {
 #app-menu-btn,
 #ws-badge,
 #toggle-terminal,
-#toggle-browser,
 #mic-btn,
 #menu-check-updates,
 #menu-language,
@@ -86,6 +85,7 @@ html[data-kx-mode="code"] .kxw-tabs a[data-mode="code"] {
 .home-sec:has(> .home-nudge) { display: none !important; }   /* "No workspace selected. Pick a workspace" */
 
 /* Chat is a conversation: no project tools. They are all in Code. */
+html[data-kx-mode="chat"] #toggle-browser,
 html[data-kx-mode="chat"] #toggle-files,
 html[data-kx-mode="chat"] #toggle-changes { display: none !important; }
 
@@ -144,3 +144,8 @@ html[data-kx-mode="chat"] .kxw-repo { display: none; }
   font: 500 13px/1.35 Inter, system-ui, sans-serif; color: var(--text-2, #cfcfcf); }
 .kxw-gh-push input { margin: 0; accent-color: var(--accent, #6b9bff); }
 .kxw-gh-push span { grid-column: 2; color: var(--text-3, #9a9a9a); font: 400 12px/1.4 Inter, system-ui, sans-serif; }
+
+/* The Code tab browser's one-line note (web-host.js): it runs on the cloud machine, sign-ins are temporary. */
+.kxw-br-note { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 5px 10px; pointer-events: none;
+  font: 400 11.5px/1.3 Inter, system-ui, sans-serif; color: var(--text-3, #9a9a9a); background: var(--surface-1, #141416);
+  border-top: 1px solid var(--line, rgba(255,255,255,.06)); }
