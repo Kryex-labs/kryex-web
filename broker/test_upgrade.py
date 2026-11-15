@@ -169,6 +169,11 @@ async def main():
     got = await A.upgrade_check("u5", 0)(gke.Endpoint(ws_url="ws://x", token="t"))
     check("UP5 older image, broker started 30 s ago (unknown history) -> keep", got is False, got)
     A.BROKER_STARTED = _t.time() - 3600
+    A.UPGRADE_ONLY = {"canary-uid"}
+    check("UP9 rollout list: only listed people get replacement", A.upgrade_for("canary-uid", 0) is not None
+          and A.upgrade_for("someone-else", 0) is None)
+    A.UPGRADE_ONLY = set()
+    check("UP9b empty list: everyone", A.upgrade_for("someone-else", 0) is not None)
     answers["v"] = RuntimeError("down")
     try:
         await A.upgrade_check("u5", 0)(gke.Endpoint(ws_url="ws://x", token="t")); raised = False

@@ -279,6 +279,16 @@ async def signin_page(request):
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")})
 
 
+# Rolling out machine replacement: while KRYEX_WEB_UPGRADE_ONLY lists person ids (comma-separated), only their machines
+# are replaced; empty = everyone's. Other machines keep their image until they stop by themselves, as before.
+UPGRADE_ONLY = {x.strip() for x in os.environ.get("KRYEX_WEB_UPGRADE_ONLY", "").split(",") if x.strip()}
+
+
+def upgrade_for(uid: str, own_tabs: int):
+    """may_upgrade for machines.ensure(), or None when this person isn't in the rollout yet."""
+    return upgrade_check(uid, own_tabs) if (not UPGRADE_ONLY or uid in UPGRADE_ONLY) else None
+
+
 def upgrade_check(uid: str, own_tabs: int):
     """For machines.ensure(): may this person's machine, running an older image, be replaced by this release's now?
     Only when nothing is using it: no other open tab through this broker, no tab attached to it, and the agent quiet
@@ -310,7 +320,7 @@ def prewarm(uid: str) -> None:
 
     async def run():
         try:
-            await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_check(uid, 0))
+            await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_for(uid, 0))
         except Exception as e:
             log.info("prewarm for %s: %s", uid[:8], e)
         finally:
@@ -553,7 +563,7 @@ async def ws_relay(request: web.Request):
     open_ws[uid] = open_ws.get(uid, 0) + 1
     try:
         try:
-            endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_check(uid, 1))
+            endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_for(uid, 1))
             if not DEV_SKIP_SIGNIN_TO_MACHINE:
                 st = await machine_control(endpoint, {"status": True}, timeout=15)
                 if not st.get("signed_in") or st.get("user_id") != uid:
