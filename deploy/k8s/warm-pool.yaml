@@ -1,0 +1,53 @@
+# Warm capacity so a person's cloud machine starts in seconds, not the ~2 minutes Autopilot needs to add a node.
+# A lowest-priority placeholder holds room for one machine on a gVisor node, with the sandbox image already
+# pulled. A real machine preempts it instantly; the placeholder is rescheduled, which adds the next node in the
+# background. ~USD 39/month per replica. Scale `replicas` with real usage (busy hours: 2-3).
+# Keep the image tag in step with SANDBOX_IMAGE so the warm node has the image the next machine needs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: warm-pool
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: placeholder
+value: -10
+preemptionPolicy: Never
+globalDefault: false
+description: "Warm-capacity placeholders: first to be evicted for a real Kryex cloud machine."
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: placeholder
+  namespace: warm-pool
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: placeholder }
+  template:
+    metadata:
+      labels: { app: placeholder }
+    spec:
+      priorityClassName: placeholder
+      runtimeClassName: gvisor
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 0
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: hold
+          image: asia-southeast1-docker.pkg.dev/project-dbd0eb40-650b-4012-9b0/kryex-web/sandbox:8322d5a-5bbd7e2e
+          command: ["python", "-c", "import time; time.sleep(10**9)"]
+          resources:
+            requests: { cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi }
+            limits: { cpu: "1", memory: 2Gi, ephemeral-storage: 2Gi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }

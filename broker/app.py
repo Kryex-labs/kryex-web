@@ -367,6 +367,7 @@ async def ws_relay(request: web.Request):
 def build_app() -> web.Application:
     app = web.Application(middlewares=[headers_mw], client_max_size=MAX_JSON)
     app.router.add_get("/healthz", healthz)
+    app.router.add_get("/health", healthz)          # Cloud Run reserves /healthz at its front end
     app.router.add_get("/", root)
     app.router.add_get("/signin", signin_page)
     app.router.add_get("/chat", app_page)

@@ -94,6 +94,18 @@
     try { msg = JSON.parse(json); } catch { return; }
     switch (msg && msg.command) {
       case 'rpc':
+        // Identity lives with the web sign-in, not inside the cloud machine (sandboxd refuses these there):
+        // signing out from anywhere in the app signs out of app.kryexlabs.com; signing in goes to /signin.
+        if (msg.path === '/account/signout' || msg.path === '/account/sessions-signout') {
+          fetch('/api/signout', { method: 'POST', credentials: 'same-origin' })
+            .finally(() => location.replace('/signin'));
+          if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: true } }));
+          return;
+        }
+        if (/^\/account\/(signin|signin-browser|signup|oauth|verify-otp)$/.test(msg.path || '')) {
+          location.href = `/signin?next=${encodeURIComponent(location.pathname)}`;
+          return;
+        }
         if (msg.id) pending.set(msg.id, true);
         if (ws && ws.readyState === WebSocket.OPEN) ws.send(json); else outbox.push(json);
         return;
