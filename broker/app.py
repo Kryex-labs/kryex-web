@@ -315,6 +315,66 @@ async def api_me(request):
     return web.json_response({"ok": True, "email": u["email"]}) if u else json_error(401, "Signed out.")
 
 
+# ── GitHub, from the person's browser (kryex-cloud app/web_github.py) ─────
+# Which repos a cloud machine may use is decided HERE, in the signed-in browser, never from inside the machine (it runs
+# untrusted code). The broker signs each call to Kryex Cloud for this person and their machine with WEB_CLIENT_KEY,
+# which no machine holds: /api/github/repos lists their repos; /api/github/grants reads / changes this machine's list.
+async def _cloud_github(u: dict, method: str, path: str, body: bytes = b"") -> web.Response:
+    try:
+        endpoint = await machines.ensure(u["uid"], lambda dev: web_credential(u["uid"], dev))
+    except Exception as e:
+        log.warning("github: machine unavailable for %s: %s", u["uid"][:8], e)
+        return json_error(503, "Your Kryex cloud machine is starting. Try again in a moment.")
+    ts = int(time.time())
+    mac = hmac.new(WEB_CLIENT_KEY.encode(), (f"kryex-web-broker:{u['uid']}:{endpoint.device_id}:{ts}:{method}:{path}:"
+                                              f"{hashlib.sha256(body).hexdigest()}").encode(), hashlib.sha256).hexdigest()
+    headers = {"X-Kryex-Broker": f"{u['uid']}:{endpoint.device_id}:{ts}:{mac}"}
+    if body:
+        headers["Content-Type"] = "application/json"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as s:
+            async with s.request(method, f"{KRYEX_CLOUD_URL}{path}", data=body or None, headers=headers) as r:
+                try:
+                    j = await r.json(content_type=None)
+                except Exception:
+                    j = {}
+                if r.status == 200:
+                    return web.json_response({"ok": True, **(j if isinstance(j, dict) else {})})
+                detail = (j or {}).get("detail") if isinstance(j, dict) else ""
+                return json_error(r.status if r.status in (401, 403, 404, 409, 422, 429) else 502,
+                                  detail if isinstance(detail, str) and detail else "GitHub isn't available right now.")
+    except Exception as e:
+        log.warning("github: cloud call failed: %s", e)
+        return json_error(502, "Couldn't reach Kryex Cloud. Try again in a moment.")
+
+
+async def api_github_repos(request):
+    u = current_user(request)
+    if not u:
+        return json_error(401, "Signed out.")
+    if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
+        return r
+    return await _cloud_github(u, "GET", "/web/github/b/repos")
+
+
+async def api_github_grants(request):
+    u = current_user(request)
+    if not u:
+        return json_error(401, "Signed out.")
+    if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
+        return r
+    if request.method == "GET":
+        return await _cloud_github(u, "GET", "/web/github/b/grants")
+    if not same_origin(request):
+        return json_error(403, "Forbidden.")
+    body = await read_json(request)
+    if body is None:
+        return json_error(400, "Bad request.")
+    clean = {"repo": str(body.get("repo") or "")[:210], "allowed": bool(body.get("allowed", True)),
+             "can_push": bool(body.get("can_push")), "allow_delete": bool(body.get("allow_delete"))}
+    return await _cloud_github(u, "POST", "/web/github/b/grants", json.dumps(clean, separators=(",", ":")).encode())
+
+
 STATE_RE = re.compile(r"^w_[A-Za-z0-9_-]{20,60}$")       # a web sign-in state from /auth/session/init?client=web
 POLL_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{30,60}$")
 
@@ -466,6 +526,9 @@ def build_app() -> web.Application:
     app.router.add_get("/api/me", api_me)
     app.router.add_post("/api/auth/collect", api_auth_collect)
     app.router.add_post("/api/signout", api_signout)
+    app.router.add_get("/api/github/repos", api_github_repos)
+    app.router.add_get("/api/github/grants", api_github_grants)
+    app.router.add_post("/api/github/grants", api_github_grants)
     if not PROD and os.environ.get("DEV_USER"):
         app.router.add_post("/api/dev-signin", api_dev_signin)
     app.router.add_get("/web-host.js", static_file)

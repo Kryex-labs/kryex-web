@@ -10,19 +10,16 @@ machines' NAT, for this person and this device -- copied anywhere else it is wor
 
   python kxgit.py setup                 configure git for the machine's owner (sandboxd runs it at start)
   python kxgit.py credential get        git credential helper protocol (stdin key=value lines)
-and, imported by sandboxd: repos(), clone(full_name).
+and, imported by sandboxd: clone(full_name). The repo LIST is the browser's (via the broker), never the machine's.
 """
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import os
 import re
 import subprocess
 import sys
-import urllib.error
-import urllib.request
 from urllib.parse import urlparse
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -91,29 +88,6 @@ def credential(op: str) -> None:
     pair = _basic()
     if pair:
         sys.stdout.write(f"username={pair[0]}\npassword={pair[1]}\n")
-
-
-def _cloud_get(path: str, timeout: float = 30) -> tuple[int, dict]:
-    pair = _basic()
-    if not pair:
-        return 401, {"error": "This cloud machine isn't signed in yet. Reload app.kryexlabs.com."}
-    tok = base64.b64encode(f"{pair[0]}:{pair[1]}".encode()).decode()
-    req = urllib.request.Request(f"{CLOUD}{path}", headers={"Authorization": f"Basic {tok}", "User-Agent": "kryex-web-machine"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.status, json.loads(r.read() or b"{}")
-    except urllib.error.HTTPError as e:
-        try:
-            detail = json.loads(e.read() or b"{}").get("detail")
-        except Exception:
-            detail = ""
-        return e.code, {"error": detail or f"Kryex Cloud answered {e.code}"}
-    except Exception as e:
-        return 502, {"error": f"Couldn't reach Kryex Cloud: {type(e).__name__}"}
-
-
-async def repos() -> tuple[int, dict]:
-    return await asyncio.to_thread(_cloud_get, "/web/github/repos")
 
 
 def repo_dir(full_name: str) -> str | None:

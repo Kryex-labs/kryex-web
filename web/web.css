@@ -139,3 +139,8 @@ html[data-kx-mode="chat"] #toggle-changes { display: none !important; }
 @keyframes kxw-load { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .kxw-gh-load { animation: none; opacity: .6; } }
 html[data-kx-mode="chat"] .kxw-repo { display: none; }
+
+.kxw-gh-push { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; cursor: pointer;
+  font: 500 13px/1.35 Inter, system-ui, sans-serif; color: var(--text-2, #cfcfcf); }
+.kxw-gh-push input { margin: 0; accent-color: var(--accent, #6b9bff); }
+.kxw-gh-push span { grid-column: 2; color: var(--text-3, #9a9a9a); font: 400 12px/1.4 Inter, system-ui, sans-serif; }

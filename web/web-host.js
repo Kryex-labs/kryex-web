@@ -404,11 +404,24 @@
       return (r.body && r.body.connection && r.body.connection.status) || 'not_connected';
     };
 
-    async function loadRepos() {
-      const r = await rpc('/kxweb/github/repos');
-      if (r.status !== 200) { const e = new Error((r.body && r.body.error) || 'GitHub didn’t answer'); e.status = r.status; throw e; }
-      return r.body.repos || [];
+    // The browser (the person's own session, through the broker) lists repos and decides what this machine may use;
+    // the machine itself never sees the list and can't allow itself anything (kryex-cloud web_github.py).
+    async function api(path, init) {
+      const r = await fetch(path, { credentials: 'same-origin', ...(init || {}),
+        headers: { 'content-type': 'application/json', ...((init && init.headers) || {}) } });
+      let j = {};
+      try { j = await r.json(); } catch { /* empty */ }
+      if (!r.ok) { const e = new Error(j.error || 'GitHub didn’t answer'); e.status = r.status; throw e; }
+      return j;
     }
+    let grants = [];
+    async function loadRepos() {
+      const j = await api('/api/github/repos');
+      grants = j.grants || [];
+      return j.repos || [];
+    }
+    const allow = (repo, canPush, allowed = true) => api('/api/github/grants', { method: 'POST',
+      body: JSON.stringify({ repo, allowed, can_push: !!canPush }) });
 
     async function connectFlow(kind) {
       const r = await rpc(kind === 'install' ? '/connectors/install' : '/connectors/connect', { slug: 'github' });
@@ -450,6 +463,9 @@
       const box = frame(head('Choose a repo', 'Kryex clones it into your cloud machine. Your sessions are grouped by repo.')
         + '<input class="input kxw-gh-search" type="search" placeholder="Search your repos…" aria-label="Search your repos">'
         + '<div class="kxw-gh-list" role="listbox" aria-label="Your repos"></div>'
+        + '<label class="kxw-gh-push"><input type="checkbox" class="kxw-gh-push-box"> Let Kryex push changes to the repo I pick'
+        + '<span>Off: Kryex can read and edit it on your cloud machine, but not push. Deleting branches is never allowed. '
+        + 'Use GitHub branch protection for force pushes.</span></label>'
         + '<button type="button" class="kxw-gh-more">Missing a repo? Choose which repos Kryex can use</button>');
       wireClose(box);
       const list = box.querySelector('.kxw-gh-list');
@@ -460,7 +476,7 @@
           + `<span class="kxw-gh-name">${esc(x.full_name)}</span>${x.private ? '<span class="kxw-gh-tag">Private</span>' : ''}`
           + `${x.description ? `<span class="kxw-gh-desc">${esc(x.description)}</span>` : ''}</button>`).join('')
           || '<p class="kxw-gh-none">No repo matches.</p>';
-        list.querySelectorAll('[data-r]').forEach((b) => b.addEventListener('click', () => pick(b.dataset.r)));
+        list.querySelectorAll('[data-r]').forEach((b) => b.addEventListener('click', () => pick(b.dataset.r, box.querySelector('.kxw-gh-push-box')?.checked)));
       };
       const search = box.querySelector('.kxw-gh-search');
       search.addEventListener('input', () => render(search.value));
@@ -469,9 +485,11 @@
       setTimeout(() => search.focus(), 0);
     }
 
-    async function pick(fullName) {
+    async function pick(fullName, canPush) {
       frame(head(`Getting ${fullName}`, 'Cloning into your cloud machine. Large repos take a minute.') + '<div class="kxw-gh-load" aria-hidden="true"></div>');
       try {
+        const had = grants.find((g) => g.repo === fullName.toLowerCase() && g.status === 'allowed');
+        await allow(fullName, canPush || (had && had.can_push));          // the browser allows it for this machine first
         const r = await rpc('/kxweb/github/clone', { full_name: fullName });
         if (r.status !== 200 || !r.body || !r.body.path) throw new Error((r.body && r.body.error) || 'Clone failed');
         window.__kryexNewSession?.();                       // a fresh session first: an open conversation never moves
@@ -479,9 +497,28 @@
         shown = repoOf(r.body.path); chip(); close();
       } catch (e) {
         message(`Couldn’t get ${fullName}`, e.message,
-          [{ label: 'Try again', run: () => pick(fullName) }, { label: 'Pick another repo', run: () => openPicker() }]);
+          [{ label: 'Try again', run: () => pick(fullName, canPush) }, { label: 'Pick another repo', run: () => openPicker() }]);
       }
     }
+
+    let asking = false;
+    const dismissed = new Set();
+    async function checkRequests() {
+      if (asking || dlg || document.hidden) return;
+      let list = [];
+      try { list = ((await api('/api/github/grants')).grants || []).filter((g) => g.status === 'requested' && !dismissed.has(g.repo)); } catch { return; }
+      const g = list[0];
+      if (!g) return;
+      asking = true;
+      const done = () => { asking = false; close(); };
+      message(`Allow this cloud machine to use ${g.repo}?`,
+        'Kryex asked for this repo in a session. Allow it, and Kryex can clone it on your cloud machine and try again.',
+        [{ label: 'Allow (read-only)', run: async () => { try { await allow(g.repo, false); } finally { done(); } } },
+         { label: 'Allow with push', run: async () => { try { await allow(g.repo, true); } finally { done(); } } },
+         { label: 'Not now', run: async () => { dismissed.add(g.repo); try { await allow(g.repo, false, false); } catch { /* ignore */ } done(); } }]);
+    }
+    setInterval(checkRequests, 15000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRequests(); });
 
     window.__kxwOpenRepoPicker = openPicker;
     // First thing in the Code tab: no repo yet -> connect GitHub / pick one (once the real machine is ready).

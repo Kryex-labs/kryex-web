@@ -328,12 +328,10 @@ async def handler(conn: ServerConnection):
 
 
 async def kxweb(client: "Client", obj: dict):
-    """/kxweb/github/repos -> the person's repos; /kxweb/github/clone {full_name} -> clone into /data/workspace."""
+    """/kxweb/github/clone {full_name}: clone (or fetch) a repo the person allowed, into /data/workspace."""
     rid, path, body = obj.get("id"), str(obj.get("path") or ""), obj.get("body") or {}
     try:
-        if path == "/kxweb/github/repos":
-            status, out = await kxgit.repos()
-        elif path == "/kxweb/github/clone" and isinstance(body, dict):
+        if path == "/kxweb/github/clone" and isinstance(body, dict):
             status, out = await kxgit.clone(str(body.get("full_name") or ""))
         else:
             status, out = 404, {"error": "unknown"}
