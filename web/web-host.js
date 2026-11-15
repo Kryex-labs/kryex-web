@@ -16,6 +16,7 @@
   'use strict';
 
   const MODE = location.pathname.startsWith('/code') ? 'code' : 'chat';
+  document.documentElement.dataset.kxMode = MODE;          // web.css: the Chat / Code switch and what each shows
   const DATA = '/data';
   const NO_WORKSPACE = `${DATA}/roaming/Kryex/kryex_local_session`;   // the backend's own default sandbox
   const REPOS = `${DATA}/workspace`;
@@ -35,8 +36,28 @@
   let ready = false;
   const outbox = [];
 
+  // Like Electron (which sends backend-ready only after did-finish-load): nothing from the machine reaches the app
+  // until the page has fully loaded, so every module is listening first. The connection itself opens earlier, so the
+  // machine wakes while the page loads.
+  let pageLoaded = document.readyState === 'complete';
+  const held = [];
+  if (!pageLoaded) {
+    window.addEventListener('load', () => setTimeout(() => {
+      pageLoaded = true;
+      held.splice(0).forEach(deliver);
+    }, 20), { once: true });
+  }
+
+  const stats = { delivered: 0, heldMax: 0, early: 0, readyIn: 0, sent: 0, opens: 0, closes: [] };
+  Object.defineProperty(window, '__kxWeb', { value: Object.freeze({ get stats() { return { ...stats,
+    listeners: listeners.length, held: held.length, pageLoaded, ws: ws ? ws.readyState : -1 }; } }) });
+
   function deliver(line) {
-    if (!listeners.length) { early.push(line); return; }
+    if (!pageLoaded) { held.push(line); stats.heldMax = Math.max(stats.heldMax, held.length); return; }
+    stats.delivered++;
+    if (line.indexOf('backend-ready') !== -1) stats.readyIn++;
+    if (!listeners.length) { early.push(line); stats.early++; return; }
+    // Every subscriber gets every frame (a later subscriber still gets what arrived before it subscribed: `early`).
     for (const cb of listeners) { try { cb(line); } catch (e) { console.error(e); } }
   }
 
@@ -66,6 +87,7 @@
     const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?mode=${MODE}`;
     ws = new WebSocket(url);
     ws.onopen = () => {
+      stats.opens++;
       backoff = 800;
       banner('');
       for (const f of outbox.splice(0)) ws.send(f);
@@ -79,6 +101,7 @@
       deliver(ev.data);
     };
     ws.onclose = (ev) => {
+      stats.closes.push(ev.code);
       ws = null;
       failPending('The connection to your Kryex cloud machine was interrupted. Try again in a moment.');
       if (ev.code === 4401) { location.href = `/signin?next=${encodeURIComponent(location.pathname)}`; return; }
@@ -186,5 +209,9 @@
     }
   }, true);
 
-  connect();
+  // Connect only once the app's scripts have run: the machine answers "backend-ready" at once, and modules that
+  // subscribe later (sessions, home) would miss it and wait forever -- Electron waits for the page the same way.
+  const start = () => setTimeout(connect, 30);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  else start();
 })();

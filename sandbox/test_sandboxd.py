@@ -5,7 +5,7 @@
 1. no token / wrong token -> refused (401) before any WebSocket opens
 2. right token -> backend-ready, and real RPCs answered by the Kryex backend
 3. frames that aren't the bridge's rpc shape (e.g. a forged local_key) are dropped, not forwarded
-4. a newer connection replaces the older one (close code 4000)
+4. two connections at once each get only their own answers
 """
 import asyncio
 import json
@@ -64,14 +64,22 @@ async def main():
         r = await rpc(ws, "t3", "/models/list")
         check(r.get("status") == 200, "backend unaffected by forged frames")
 
+        # Two tabs on one machine: each gets its own answer, never the other's (requests are tagged per connection).
         async with connect(URL, additional_headers=auth) as ws2:
-            await asyncio.wait_for(ws2.recv(), 10)
+            first2 = json.loads(await asyncio.wait_for(ws2.recv(), 10))
+            check(first2.get("event") == "backend-ready", "second tab gets backend-ready too")
+            await ws.send(json.dumps({"command": "rpc", "id": "same", "method": "POST", "path": "/models/list", "body": {}}))
+            await ws2.send(json.dumps({"command": "rpc", "id": "same", "method": "POST", "path": "/code/sessions/list",
+                                       "body": {"limit": 1, "offset": 0}}))
+            got1 = json.loads(await asyncio.wait_for(ws.recv(), 20))
+            got2 = json.loads(await asyncio.wait_for(ws2.recv(), 20))
+            check(got1.get("id") == "same" and "models" in (got1.get("body") or {}), "tab 1 gets its own answer")
+            check(got2.get("id") == "same" and "sessions" in (got2.get("body") or {}), "tab 2 gets its own answer")
             try:
-                await asyncio.wait_for(ws.recv(), 5)
-                replaced = False
-            except ConnectionClosed as e:
-                replaced = e.rcvd is not None and e.rcvd.code == 4000
-            check(replaced, "newer connection replaces the older one")
+                extra = await asyncio.wait_for(ws.recv(), 2)
+                check(False, f"tab 1 received someone else's frame: {extra[:80]}")
+            except asyncio.TimeoutError:
+                check(True, "no cross-talk between tabs")
     print("ALL PASS" if ok else "SOME FAILED")
     sys.exit(0 if ok else 1)
 

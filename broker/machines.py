@@ -20,6 +20,7 @@ import json
 import os
 import socket
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,6 +53,7 @@ class DockerProvider:
         self.state_file = state_file
         self.env = env                     # extra environment for every machine (KRYEX_CLOUD_URL, app version)
         self.lock = asyncio.Lock()
+        self.seen_running: dict[str, float] = {}   # name -> when docker last said it was running (skip re-checks)
 
     def _state(self) -> dict:
         try:
@@ -72,9 +74,11 @@ class DockerProvider:
         return port
 
     @staticmethod
-    def _docker(*args: str) -> subprocess.CompletedProcess:
+    async def _docker(*args: str) -> subprocess.CompletedProcess:
+        # In a worker thread: the docker CLI takes seconds on Windows and must never freeze the event loop
+        # (it did: four tabs at once stalled every request and WebSocket behind it).
         env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
-        return subprocess.run(["docker", *args], capture_output=True, text=True, env=env)
+        return await asyncio.to_thread(subprocess.run, ["docker", *args], capture_output=True, text=True, env=env)
 
     async def ensure(self, user_id: str, app_version_for) -> Endpoint:
         """Start (or find) the person's machine. app_version_for(device_id) gives the web client credential."""
@@ -86,9 +90,10 @@ class DockerProvider:
                 rec = {**new_secrets(), "port": self._free_port()}
                 st[name] = rec
                 self._save(st)
-            running = self._docker("inspect", "-f", "{{.State.Running}}", name).stdout.strip() == "true"
+            # The docker CLI is slow on Windows; a container seen running moments ago still is.
+            running = time.monotonic() - self.seen_running.get(name, -1e9) < 15 or                 (await self._docker("inspect", "-f", "{{.State.Running}}", name)).stdout.strip() == "true"
             if not running:
-                self._docker("rm", "-f", name)
+                await self._docker("rm", "-f", name)
                 env = {**self.env, "SANDBOX_TOKEN": rec["token"], "SANDBOX_DATA_KEY": rec["data_key"],
                        "SANDBOX_DEVICE_ID": rec["device_id"], "KRYEX_APP_VERSION": app_version_for(rec["device_id"])}
                 args = ["run", "-d", "--name", name, "--read-only", "--tmpfs", "/tmp", "--cap-drop", "ALL",
@@ -97,10 +102,11 @@ class DockerProvider:
                         "--add-host", "host.docker.internal:host-gateway"]
                 for k, v in env.items():
                     args += ["-e", f"{k}={v}"]
-                r = self._docker(*args, self.image)
+                r = await self._docker(*args, self.image)
                 if r.returncode != 0:
                     raise RuntimeError(f"could not start the machine: {r.stderr.strip()[:300]}")
         await self._wait_healthy(f"http://127.0.0.1:{rec['port']}/healthz")
+        self.seen_running[name] = time.monotonic()
         return Endpoint(ws_url=f"ws://127.0.0.1:{rec['port']}", token=rec["token"])
 
     @staticmethod
@@ -120,8 +126,8 @@ class DockerProvider:
     async def delete(self, user_id: str):
         name = machine_name(user_id)
         async with self.lock:
-            self._docker("rm", "-f", name)
-            self._docker("volume", "rm", f"{name}-data")
+            await self._docker("rm", "-f", name)
+            await self._docker("volume", "rm", f"{name}-data")
             st = self._state()
             st.pop(name, None)
             self._save(st)

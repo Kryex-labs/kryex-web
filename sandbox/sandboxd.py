@@ -43,6 +43,7 @@ MAX_LINE = 64 * 1024 * 1024           # one backend output line (a whole session
 # The only frame the renderer sends the backend (Electron's main.js forwards exactly `command: "rpc"`; everything
 # else is host-side). Notably a client can never send `type: "local_key"` and swap the backend's data key.
 ALLOWED_COMMANDS = {"rpc"}
+MAX_CLIENTS = 8
 # The backend's own sign-in / sign-out / account-switch actions. Refused here: the broker signs the cloud machine in
 # as its owner, and a session inside must not be able to sign it out or into someone else.
 IDENTITY_PATHS = {f"/account/{a}" for a in ("signin", "signup", "verify-otp", "resend", "oauth", "signin-browser",
@@ -53,13 +54,50 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), "sandboxd:", *a, file=sys.stderr, flush=True)
 
 
+class Client:
+    """One open connection, with its OWN outgoing queue and sender. The backend's output is read by one pump and
+    handed to each tab's queue without ever waiting on a tab: a slow tab (busy browser, bad network) can no longer
+    stall the pump -> fill the backend's stdout -> block the agent and freeze every other tab. A tab that falls
+    hopelessly behind is disconnected (it reconnects and reloads); nobody else notices."""
+    QUEUE_MAX = 20000
+
+    def __init__(self, conn: ServerConnection):
+        self.conn = conn
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.dead = False
+        self.task = asyncio.create_task(self._send_loop())
+
+    def push(self, text: str):
+        if self.dead:
+            return
+        if self.q.qsize() >= self.QUEUE_MAX:
+            self.dead = True
+            log("a tab fell too far behind: disconnecting it (it will reconnect)")
+            asyncio.create_task(self.conn.close(4408, "Reconnecting: this tab fell behind."))
+            return
+        self.q.put_nowait(text)
+
+    async def _send_loop(self):
+        try:
+            while True:
+                await self.conn.send(await self.q.get())
+        except Exception:
+            self.dead = True
+
+    def stop(self):
+        self.task.cancel()
+
+
 class Backend:
     """The Kryex backend process; outlives any one client connection."""
 
     def __init__(self):
         self.proc: asyncio.subprocess.Process | None = None
         self.ready = False
-        self.client: ServerConnection | None = None
+        # Every open connection to this machine (browser tabs, web + desktop at once). Requests are tagged with their
+        # connection's number on the way in, so each answer goes back only to the tab that asked.
+        self.clients: dict[int, Client] = {}
+        self.next_no = 0
         self.last_activity = time.time()
         self.restarting = False
 
@@ -138,12 +176,17 @@ class Backend:
             if obj.get("type") == "ready":
                 self.ready = True
                 line = json.dumps({"type": "host_event", "event": "backend-ready"})
-            c = self.client
-            if c is not None:
-                try:
-                    await c.send(line)
-                except Exception:
-                    pass
+            rid = obj.get("id")
+            if isinstance(rid, str) and rid.startswith("c") and ":" in rid:
+                no, _, orig = rid[1:].partition(":")
+                c = self.clients.get(int(no)) if no.isdigit() else None
+                if c is None:
+                    continue                               # that tab is gone: nobody to answer
+                obj["id"] = orig
+                c.push(json.dumps(obj))
+            else:
+                for c in list(self.clients.values()):      # machine-wide events (ready, status) go to every tab
+                    c.push(line)
         code = await proc.wait()
         if self.restarting or proc is not self.proc:
             return                                         # stopped on purpose (sign-in); start() follows
@@ -231,14 +274,17 @@ async def control(conn: ServerConnection):
 async def handler(conn: ServerConnection):
     if conn.request.path == "/control":
         return await control(conn)
-    # One client at a time (the broker). A newer connection replaces the old one: a reload, or the same
-    # session opened from the desktop app after the web.
-    old, backend.client = backend.client, conn
-    if old is not None:
-        await old.close(4000, "replaced by a newer connection")
-    log("client attached")
+    # Several at once (tabs, web + desktop). Each gets a number; its requests are tagged with it.
+    if len(backend.clients) >= MAX_CLIENTS:
+        await conn.close(4429, "Too many open Kryex tabs on this machine. Close one and reload.")
+        return
+    backend.next_no += 1
+    no = backend.next_no
+    client = Client(conn)
+    backend.clients[no] = client
+    log(f"client {no} attached ({len(backend.clients)} open)")
     if backend.ready:
-        await conn.send(json.dumps({"type": "host_event", "event": "backend-ready"}))
+        client.push(json.dumps({"type": "host_event", "event": "backend-ready"}))
     try:
         async for msg in conn:
             backend.last_activity = time.time()
@@ -253,17 +299,19 @@ async def handler(conn: ServerConnection):
             path = str(obj.get("path") or "")
             if path in IDENTITY_PATHS:
                 # Who this cloud machine belongs to is decided by the web sign-in, never from inside it.
-                await conn.send(json.dumps({"id": obj.get("id"), "type": "response", "status": 403, "body": {
+                client.push(json.dumps({"id": obj.get("id"), "type": "response", "status": 403, "body": {
                     "ok": False, "error": "Sign-in is managed by app.kryexlabs.com. Sign out or switch accounts there."}}))
                 continue
+            if obj.get("id") is not None:
+                obj["id"] = f"c{no}:{obj['id']}"
             await backend.write(obj)
     except ConnectionClosed:
         pass                                               # replaced, reloaded, or the network dropped: normal
     finally:
-        if backend.client is conn:
-            backend.client = None
-            backend.last_activity = time.time()
-        log("client detached")
+        backend.clients.pop(no, None)
+        client.stop()
+        backend.last_activity = time.time()
+        log(f"client {no} detached ({len(backend.clients)} open)")
 
 
 IDLE_EXIT_S = int(os.environ.get("IDLE_EXIT_S", "0") or 0)
@@ -274,7 +322,7 @@ async def idle_watch():
     its disk (/data) stays, and the broker starts it again on the next visit. A long task keeps it alive."""
     while True:
         await asyncio.sleep(30)
-        if backend.client is None and time.time() - backend.last_activity > IDLE_EXIT_S:
+        if not backend.clients and time.time() - backend.last_activity > IDLE_EXIT_S:
             log(f"idle for {IDLE_EXIT_S}s with no one connected: stopping (data is kept)")
             await backend.stop()
             os.kill(os.getpid(), signal.SIGTERM)

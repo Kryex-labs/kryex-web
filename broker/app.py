@@ -195,8 +195,10 @@ async def app_page(request):
         raise web.HTTPFound(f"/signin?next={request.path}")
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     # The page's own CSP is in its <meta> (build_web.py); a header adds what a meta tag can't: no framing.
-    return web.Response(text=html, content_type="text/html", headers={
+    resp = web.Response(text=html, content_type="text/html", headers={
         "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
+    resp.enable_compression()
+    return resp
 
 
 async def static_file(request):
@@ -207,7 +209,11 @@ async def static_file(request):
     target = (base / rel).resolve()
     if base.resolve() not in target.parents or not target.is_file():  # no ../ escapes
         raise web.HTTPNotFound()
-    return web.FileResponse(target, headers={"Cache-Control": "public, max-age=300"})
+    # The app's files carry ?v=<n> cache-busters (bumped upstream on every change): cache those for a week.
+    # aiohttp serves the .br / .gz written by build_web.py when the browser accepts it.
+    versioned = "v" in request.query
+    return web.FileResponse(target, headers={"Cache-Control": "public, max-age=604800, immutable" if versioned
+                                             else "public, max-age=300, stale-while-revalidate=86400"})
 
 
 # ── accounts ─────────────────────────────────────────────────────────────────
@@ -367,6 +373,7 @@ def build_app() -> web.Application:
     if not PROD and os.environ.get("DEV_USER"):
         app.router.add_post("/api/dev-signin", api_dev_signin)
     app.router.add_get("/web-host.js", static_file)
+    app.router.add_get("/web.css", static_file)
     for p in STATIC_PREFIXES + ("/static/",):
         app.router.add_get(p + "{tail:.+}", static_file)
     return app
