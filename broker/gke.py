@@ -165,7 +165,7 @@ class GKEProvider:
                 if st not in (200, 201, 409):
                     raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
             ip = await self._wait_ready(name)
-        return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"])
+        return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"])
 
     async def _wait_gone(self, name: str, timeout: float = 30):
         end = time.monotonic() + timeout

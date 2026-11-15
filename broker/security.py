@@ -69,7 +69,9 @@ def client_ip(request) -> str:
     X-Forwarded-For can't choose the IP our rate limits see. 0 (local dev) = the socket peer."""
     hops = int(os.environ.get("TRUSTED_PROXY_HOPS", "0") or 0)
     if hops > 0:
-        parts = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        # Every header line (a proxy may append a second line instead of joining with a comma), in order.
+        lines = request.headers.getall("X-Forwarded-For", [])
+        parts = [p.strip() for v in lines for p in v.split(",") if p.strip()]
         if len(parts) >= hops:
             return parts[-hops]
         return "unknown"

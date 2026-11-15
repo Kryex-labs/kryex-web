@@ -33,6 +33,24 @@ attack; do not relax one without replacing what it protects.
   HTML can never read kryexlabs.com sign-ins or call the broker as the user.
 * Cookies: host-only, Secure, HttpOnly, SameSite=Lax.
 
+## Kryex's free models from a cloud machine (kryex-cloud app/web_client.py)
+
+Every machine's traffic leaves through one fixed address (Cloud NAT `kryex-web-nat`, 136.85.44.205), so Kryex Cloud
+never judges that address as a person, and never trusts it on its own:
+
+- **Web licence.** A licence says `client: "web"` (signed) only when the machine's credential (HMAC of user:device)
+  verifies AND the exchange comes from the NAT. A web licence is refused (401) from anywhere else, so copied out of a
+  machine it is worthless. A non-web credential from the NAT gets no licence (403), and no free-model exemption.
+- **The person's network is judged.** The broker reports the browser's real address (`POST /web/presence`, HMAC with
+  `WEB_CLIENT_KEY`, which no machine holds) at sign-in and every 5 minutes while a tab is connected. Every network
+  rule (hosting networks / VPNs, blocked networks, accounts per network, first-sign-in rules) uses that address.
+- **No relay.** Free models need the browser seen within 30 minutes; a licence needs it within 24 hours. A machine
+  can't serve free models to someone else around the clock. The person's own models and keys are unaffected.
+- **The NAT is never blocked.** Refusal counting, the auto-blocker, the edge guard and staff blocks skip it (staff get
+  a 422 explaining to block the account or its browser network instead).
+- **Same limits as the desktop.** Per-account pace, floods and the daily circuit breaker are unchanged.
+- **Off by default.** Unset `KRYEX_WEB_EGRESS_IPS` on kryex-cloud = today's behaviour (no web licences, no exemption).
+
 ## Enterprise
 
 Web and cloud sessions are off for Enterprise orgs and self-hosted builds.

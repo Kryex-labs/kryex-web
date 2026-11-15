@@ -43,6 +43,7 @@ def new_secrets() -> dict:
 class Endpoint:
     ws_url: str        # base: <ws_url>/ws (the relay) and <ws_url>/control (status, sign-in)
     token: str
+    device_id: str = ""   # the machine's installation id (presence reports to Kryex Cloud are about it)
 
 
 class DockerProvider:
@@ -107,7 +108,7 @@ class DockerProvider:
                     raise RuntimeError(f"could not start the machine: {r.stderr.strip()[:300]}")
         await self._wait_healthy(f"http://127.0.0.1:{rec['port']}/healthz")
         self.seen_running[name] = time.monotonic()
-        return Endpoint(ws_url=f"ws://127.0.0.1:{rec['port']}", token=rec["token"])
+        return Endpoint(ws_url=f"ws://127.0.0.1:{rec['port']}", token=rec["token"], device_id=rec["device_id"])
 
     @staticmethod
     async def _wait_healthy(url: str, timeout: float = 60):

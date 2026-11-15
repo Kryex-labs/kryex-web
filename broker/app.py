@@ -138,6 +138,63 @@ async def machine_control(endpoint, payload: dict, timeout: float = 90) -> dict:
             return json.loads(msg.data) if msg.type == WSMsgType.TEXT else {"ok": False, "kind": "no_reply"}
 
 
+# ── presence: tell Kryex Cloud where the person's browser is ─────────────────
+# Every machine's traffic leaves through one shared address, so Kryex Cloud judges the network of the person's
+# BROWSER instead (kryex-cloud app/web_client.py): hosting networks, VPNs, blocked and busy networks get the same
+# answers as on the desktop, and Kryex's free models work only while the browser was here in the last 30 minutes
+# (a machine can't become a relay serving someone else). Signed with WEB_CLIENT_KEY, which no machine ever holds.
+PRESENCE_EVERY_S = 5 * 60
+_presence_sent: dict[str, float] = {}            # uid:device -> when last reported
+_presence_off_until = 0.0                        # Kryex Cloud without the feature (404): stop asking for a while
+
+
+def presence_ip(request: web.Request) -> str:
+    """The browser's address, only if it is a real public one (never "unknown", never a private range in prod)."""
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(client_ip(request))
+    except ValueError:
+        return ""
+    if PROD and not a.is_global:
+        return ""
+    return str(a)
+
+
+async def report_presence(uid: str, device_id: str, ip: str, force: bool = False) -> bool:
+    global _presence_off_until
+    if not WEB_CLIENT_KEY or not uid or not device_id or not ip:
+        return False
+    now = time.time()
+    k = f"{uid}:{device_id}"
+    if not force and (now < _presence_off_until or now - _presence_sent.get(k, 0) < PRESENCE_EVERY_S - 30):
+        return False
+    ts = int(now)
+    sig = hmac.new(WEB_CLIENT_KEY.encode(), f"kryex-web-presence:{uid}:{device_id}:{ip}:{ts}".encode(),
+                   hashlib.sha256).hexdigest()
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as s:
+            async with s.post(f"{KRYEX_CLOUD_URL}/web/presence",
+                              json={"user_id": uid, "device_id": device_id, "ip": ip, "ts": ts, "sig": sig}) as r:
+                if r.status == 200:
+                    _presence_sent[k] = now
+                    if len(_presence_sent) > 50000:
+                        _presence_sent.clear()
+                    return True
+                if r.status == 404:
+                    _presence_off_until = now + 600
+                log.warning("presence not accepted (%s) for %s", r.status, uid[:8])
+    except Exception as e:
+        log.warning("presence report failed for %s: %s", uid[:8], e)
+    return False
+
+
+async def keep_presence(uid: str, device_id: str, ip: str):
+    """While a browser connection is open: report now, then every PRESENCE_EVERY_S (shared across a person's tabs)."""
+    while True:
+        await report_presence(uid, device_id, ip)
+        await asyncio.sleep(PRESENCE_EVERY_S)
+
+
 async def finish_signin(request: web.Request, sb: dict) -> web.Response:
     """A verified Supabase session: start the person's machine, sign it in as them, give the browser a cookie."""
     user = sb.get("user") or {}
@@ -146,6 +203,8 @@ async def finish_signin(request: web.Request, sb: dict) -> web.Response:
         return json_error(502, "Sign-in didn't complete. Please try again.")
     try:
         endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+        # Before the machine signs in: Kryex Cloud judges this sign-in by the browser's network.
+        await report_presence(uid, endpoint.device_id, presence_ip(request), force=True)
         if not DEV_SKIP_SIGNIN_TO_MACHINE:
             result = await machine_control(endpoint, {"adopt": sb, "owner": uid})
             if not result.get("ok"):
@@ -322,40 +381,49 @@ async def ws_relay(request: web.Request):
             log.warning("machine unavailable for %s: %s", uid[:8], e)
             await ws.close(code=1013, message=b"starting")
             return ws
-        async with aiohttp.ClientSession() as s:
-            async with s.ws_connect(f"{endpoint.ws_url}/ws", headers={"Authorization": f"Bearer {endpoint.token}"},
-                                    max_msg_size=64 * 1024 * 1024, heartbeat=25) as up:
-                async def browser_to_machine():
-                    burst = 0.0
-                    last = time.monotonic()
-                    async for msg in ws:
-                        if msg.type != WSMsgType.TEXT or len(msg.data) > MAX_FRAME:
-                            continue
-                        now = time.monotonic()                     # ~100 frames/s sustained per connection
-                        burst = max(0.0, burst - (now - last) * 100)
-                        last = now
-                        burst += 1
-                        if burst > 400:
-                            await ws.close(code=4429, message=b"Too many requests.")
-                            return
-                        await up.send_str(msg.data)
-
-                async def machine_to_browser():
-                    async for msg in up:
-                        if msg.type == WSMsgType.TEXT:
-                            await ws.send_str(msg.data)
-                        elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
-                            break
-
-                a, b = asyncio.create_task(browser_to_machine()), asyncio.create_task(machine_to_browser())
-                done, pending = await asyncio.wait({a, b}, return_when=asyncio.FIRST_COMPLETED)
-                for t in pending:
-                    t.cancel()
+        presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
+        try:
+            await relay(ws, endpoint)
+        finally:
+            presence.cancel()
     finally:
         open_ws[uid] = max(0, open_ws.get(uid, 1) - 1)
         if not ws.closed:
             await ws.close()
     return ws
+
+
+async def relay(ws: web.WebSocketResponse, endpoint):
+    """Frames both ways between the browser and the machine, until either side closes."""
+    async with aiohttp.ClientSession() as s:
+        async with s.ws_connect(f"{endpoint.ws_url}/ws", headers={"Authorization": f"Bearer {endpoint.token}"},
+                                max_msg_size=64 * 1024 * 1024, heartbeat=25) as up:
+            async def browser_to_machine():
+                burst = 0.0
+                last = time.monotonic()
+                async for msg in ws:
+                    if msg.type != WSMsgType.TEXT or len(msg.data) > MAX_FRAME:
+                        continue
+                    now = time.monotonic()                     # ~100 frames/s sustained per connection
+                    burst = max(0.0, burst - (now - last) * 100)
+                    last = now
+                    burst += 1
+                    if burst > 400:
+                        await ws.close(code=4429, message=b"Too many requests.")
+                        return
+                    await up.send_str(msg.data)
+
+            async def machine_to_browser():
+                async for msg in up:
+                    if msg.type == WSMsgType.TEXT:
+                        await ws.send_str(msg.data)
+                    elif msg.type in (WSMsgType.CLOSE, WSMsgType.ERROR):
+                        break
+
+            a, b = asyncio.create_task(browser_to_machine()), asyncio.create_task(machine_to_browser())
+            done, pending = await asyncio.wait({a, b}, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
 
 
 def build_app() -> web.Application:
