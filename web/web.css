@@ -24,7 +24,7 @@
   font: 600 16px/1 Inter, system-ui, sans-serif; letter-spacing: -0.01em;
   color: var(--text-1, #eee); text-decoration: none;
 }
-.kxw-logo img { width: 22px; height: 20px; flex: none; display: block; object-fit: contain; }
+.kxw-logo img { width: 22px; height: 22px; flex: none; display: block; border-radius: 6px; }   /* the agent mark on its own light tile */
 .kxw-logo:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 3px; border-radius: 6px; }
 
 .kxw-tabs {
