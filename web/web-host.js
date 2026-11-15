@@ -114,16 +114,34 @@
   // machine that can't be signed in shows a message instead of looping.
   function reauth() {
     let last = 0;
-    try { last = Number(sessionStorage.getItem('kxw-reauth')) || 0; } catch { /* storage blocked */ }
+    try { last = Number(localStorage.getItem(STORE + 'reauth')) || 0; } catch { /* storage blocked */ }
     if (Date.now() - last < 60000) {
       banner('Your Kryex cloud machine couldn’t sign in. Reload the page, or sign out and in again.');
       return;
     }
-    try { sessionStorage.setItem('kxw-reauth', String(Date.now())); } catch { /* storage blocked */ }
+    try { localStorage.setItem(STORE + 'reauth', String(Date.now())); } catch { /* storage blocked */ }
     forgetAll();
     fetch('/api/signout', { method: 'POST', credentials: 'same-origin' })
       .finally(() => location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`));
   }
+  // Once after the machine was replaced by a newer image (broker/gke.py): say what that meant.
+  window.addEventListener('kryex:backend-ready', () => {
+    if (fromSnapshot) return;
+    fetch('/api/machine', { credentials: 'same-origin' }).then((r) => r.json()).then((j) => {
+      const at = Number(j && j.updated_at) || 0;
+      let seen = 0;
+      try { seen = Number(localStorage.getItem(STORE + 'updated-seen')) || 0; } catch { /* storage blocked */ }
+      if (!at || at <= seen || Date.now() / 1000 - at > 6 * 3600) return;
+      try { localStorage.setItem(STORE + 'updated-seen', String(at)); } catch { /* storage blocked */ }
+      const n = document.createElement('div');
+      n.className = 'kxw-note'; n.setAttribute('role', 'status');
+      n.innerHTML = '<span>Your cloud machine was updated; anything that was running was stopped. Your files are kept.</span>'
+        + '<button type="button" class="btn btn-icon" aria-label="Dismiss">×</button>';
+      n.querySelector('button').addEventListener('click', () => n.remove());
+      document.body.appendChild(n);
+    }).catch(() => {});
+  });
+
   window.addEventListener('kryex:account-state', (e) => {
     const st = (e && e.detail) || {};
     if (ready && !fromSnapshot && st.signed_in === false && !st.locked) reauth();

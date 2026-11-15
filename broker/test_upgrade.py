@@ -7,7 +7,10 @@
   UP3 older image, may_upgrade says no / raises: kept as it is
   UP4 no may_upgrade (other callers): kept
   UP5 upgrade_check: another open tab -> no; machine reports a tab attached or recent work -> no; quiet -> yes;
-      an older image's status (no 'clients') -> yes only when the broker has no other tab; no answer -> no
+      an older image's status (no 'clients') -> yes only after 10 minutes with no tab here; no answer -> no
+  UP6 at most one attempt per machine and image version
+  UP7 a new image that fails to start: back to the old image, marked, logged; no broker tries that image again
+  UP8 the endpoint says when the machine was replaced (also read back from the pod on another broker)
 """
 import asyncio, os, sys
 os.environ.setdefault("SANDBOX_IMAGE", "repo/sandbox:new")
@@ -29,6 +32,7 @@ class FakeK8s:
                     "status": {"phase": "Running", "podIP": "10.0.0.5",
                                "conditions": [{"type": "Ready", "status": "True"}]}}
         self.calls = []
+        self.fail_image = None
         self.secret = {"token": "dG9r", "device_id": "ZGV2", "data_key": "aw=="}   # base64
 
     async def req(self, method, path, body=None):
@@ -41,9 +45,12 @@ class FakeK8s:
             self.pod = None
             return 200, {}
         if path.endswith("/pods") and method == "POST":
-            self.pod = {"metadata": {"name": body["metadata"]["name"]}, "spec": body["spec"],
-                        "status": {"phase": "Running", "podIP": "10.0.0.9",
-                                   "conditions": [{"type": "Ready", "status": "True"}]}}
+            img = body["spec"]["containers"][0]["image"]
+            bad = img == self.fail_image
+            self.pod = {"metadata": {"name": body["metadata"]["name"], "annotations": body["metadata"].get("annotations") or {}},
+                        "spec": body["spec"],
+                        "status": {"phase": "Failed" if bad else "Running", "podIP": "10.0.0.9",
+                                   "conditions": [] if bad else [{"type": "Ready", "status": "True"}]}}
             return 201, {}
         if "persistentvolumeclaims" in path:
             return 200, {}
@@ -54,7 +61,7 @@ class FakeK8s:
 
 def provider(image):
     p = gke.GKEProvider.__new__(gke.GKEProvider)
-    p.k8s, p.locks = FakeK8s(image), {}
+    p.k8s, p.locks, p.tried, p.updated_at = FakeK8s(image), {}, set(), {}
     return p
 
 
@@ -88,6 +95,43 @@ async def main():
     ep = await p.ensure("u1", lambda d: "v")
     check("UP4 no may_upgrade: kept", ep.ws_url == "ws://10.0.0.5:8080" and not any(m == "DELETE" for m, _ in p.k8s.calls))
 
+    # UP6: one attempt per image version
+    p = provider("repo/sandbox:old")
+    asked.clear()
+    await p.ensure("u1", lambda d: "v", may_upgrade=yes)
+    p.k8s.pod["spec"]["containers"][0]["image"] = "repo/sandbox:old"          # (as if it were old again)
+    await p.ensure("u1", lambda d: "v", may_upgrade=yes)
+    check("UP6 a second visit doesn't try the same image again", len(asked) == 1, asked)
+
+    # UP7: the new image fails to start
+    p = provider("repo/sandbox:old")
+    p.k8s.fail_image = "repo/sandbox:new"
+    import logging, io
+    buf = io.StringIO(); h = logging.StreamHandler(buf); logging.getLogger("broker.gke").addHandler(h)
+    gke_wait = p._wait_ready
+    async def quick_wait(name, timeout=240): return await gke_wait(name, timeout=2)
+    p._wait_ready = quick_wait
+    ep = await p.ensure("u1", lambda d: "v", may_upgrade=yes)
+    pod = p.k8s.pod
+    check("UP7a back on the old image, marked upgrade-failed for this image, logged loudly",
+          pod["spec"]["containers"][0]["image"] == "repo/sandbox:old"
+          and pod["metadata"]["annotations"].get("kryex/upgrade-failed") == "repo/sandbox:new"
+          and pod["status"]["phase"] == "Running" and "machine_upgrade_failed" in buf.getvalue(), (pod, buf.getvalue()[:300]))
+    p2 = provider("repo/sandbox:old"); p2.k8s.pod = pod
+    asked.clear()
+    await p2.ensure("u1", lambda d: "v", may_upgrade=yes)
+    check("UP7b another broker sees the mark and doesn't try again", not asked, asked)
+
+    # UP8: when it was replaced
+    p = provider("repo/sandbox:old")
+    ep = await p.ensure("u1", lambda d: "v", may_upgrade=yes)
+    ann = p.k8s.pod["metadata"]["annotations"]
+    p3 = provider("repo/sandbox:new"); p3.k8s.pod = p.k8s.pod
+    ep3 = await p3.ensure("u1", lambda d: "v")
+    check("UP8 updated_at on the endpoint, here and on another broker",
+          ep.updated_at > 0 and abs(float(ann["kryex/updated-at"]) - ep.updated_at) < 1 and ep3.updated_at == ep.updated_at,
+          (ep.updated_at, ann, ep3.updated_at))
+
     # UP5: the broker's decision
     os.environ.setdefault("BROKER_MODE", "dev")
     import app as A
@@ -108,13 +152,23 @@ async def main():
         ("older image status, another tab", {"signed_in": True, "user_id": "u"}, 1, 0, False),
         ("no reply", {"ok": False, "kind": "no_reply"}, 0, 0, False),
     ]
+    import time as _t
+    A.BROKER_STARTED = _t.time() - 3600
     for label, ans, open_tabs, own, want in cases:
         answers["v"] = ans
-        A.open_ws.clear()
+        A.open_ws.clear(); A.last_tab.clear()
         if open_tabs:
             A.open_ws["u5"] = open_tabs
         got = await A.upgrade_check("u5", own)(gke.Endpoint(ws_url="ws://x", token="t"))
         check(f"UP5 {label} -> {'replace' if want else 'keep'}", got is want, got)
+    answers["v"] = {"signed_in": True, "user_id": "u"}
+    A.open_ws.clear(); A.last_tab["u5"] = _t.time() - 120
+    got = await A.upgrade_check("u5", 0)(gke.Endpoint(ws_url="ws://x", token="t"))
+    check("UP5 older image, a tab here 2 minutes ago -> keep (a job may still run)", got is False, got)
+    A.last_tab.clear(); A.BROKER_STARTED = _t.time() - 30
+    got = await A.upgrade_check("u5", 0)(gke.Endpoint(ws_url="ws://x", token="t"))
+    check("UP5 older image, broker started 30 s ago (unknown history) -> keep", got is False, got)
+    A.BROKER_STARTED = _t.time() - 3600
     answers["v"] = RuntimeError("down")
     try:
         await A.upgrade_check("u5", 0)(gke.Endpoint(ws_url="ws://x", token="t")); raised = False

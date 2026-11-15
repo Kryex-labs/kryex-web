@@ -44,6 +44,7 @@ class Endpoint:
     ws_url: str        # base: <ws_url>/ws (the relay) and <ws_url>/control (status, sign-in)
     token: str
     device_id: str = ""   # the machine's installation id (presence reports to Kryex Cloud are about it)
+    updated_at: float = 0.0  # when the machine was last replaced by a newer image (0 = never / unknown)
 
 
 class DockerProvider:

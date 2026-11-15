@@ -20,12 +20,16 @@ import ssl
 import tempfile
 import time
 
+import json
+import logging
+
 import aiohttp
 import google.auth
 import google.auth.transport.requests
 
 from machines import Endpoint, machine_name, new_secrets
 
+log = logging.getLogger("broker.gke")
 NS = "machines"
 IMAGE = os.environ.get("SANDBOX_IMAGE", "")
 CLUSTER_ENDPOINT = os.environ.get("GKE_ENDPOINT", "")          # https://<ip>
@@ -78,12 +82,12 @@ def _pvc_doc(name: str) -> dict:
                      "resources": {"requests": {"storage": DISK}}}}
 
 
-def _pod_doc(name: str, app_version: str) -> dict:
+def _pod_doc(name: str, app_version: str, image: str | None = None, annotations: dict | None = None) -> dict:
     def from_secret(var, key):
         return {"name": var, "valueFrom": {"secretKeyRef": {"name": name, "key": key}}}
     return {
         "apiVersion": "v1", "kind": "Pod",
-        "metadata": {"name": name, "labels": {"app": "kryex-machine", "kxm": name}},
+        "metadata": {"name": name, "labels": {"app": "kryex-machine", "kxm": name}, "annotations": annotations or {}},
         "spec": {
             "runtimeClassName": "gvisor",                         # GKE Sandbox: a user-space kernel per pod
             "automountServiceAccountToken": False,               # no cluster credentials inside
@@ -93,7 +97,7 @@ def _pod_doc(name: str, app_version: str) -> dict:
             "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001,
                                 "seccompProfile": {"type": "RuntimeDefault"}},
             "containers": [{
-                "name": "machine", "image": IMAGE, "imagePullPolicy": "IfNotPresent",
+                "name": "machine", "image": image or IMAGE, "imagePullPolicy": "IfNotPresent",
                 "ports": [{"containerPort": 8080}],
                 "env": [from_secret("SANDBOX_TOKEN", "token"), from_secret("SANDBOX_DATA_KEY", "data_key"),
                         from_secret("SANDBOX_DEVICE_ID", "device_id"),
@@ -120,6 +124,8 @@ class GKEProvider:
             raise SystemExit("SANDBOX_IMAGE, GKE_ENDPOINT and GKE_CA must be set for the GKE provider")
         self.k8s = K8s()
         self.locks: dict[str, asyncio.Lock] = {}
+        self.tried: set[tuple[str, str]] = set()      # (machine, image) replacements already attempted here
+        self.updated_at: dict[str, float] = {}        # machine -> when it was last replaced by a newer image
 
     async def _secrets(self, name: str) -> dict:
         st, j = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{name}")
@@ -157,7 +163,13 @@ class GKEProvider:
             phase = (pod.get("status") or {}).get("phase") if st == 200 else None
             image = ((pod.get("spec") or {}).get("containers") or [{}])[0].get("image") if st == 200 else None
             ip0 = (pod.get("status") or {}).get("podIP") if st == 200 else None
+            ann = (pod.get("metadata") or {}).get("annotations") or {} if st == 200 else {}
+            if ann.get("kryex/updated-at"):
+                self.updated_at[name] = float(ann["kryex/updated-at"])
+            # At most ONE attempt per machine and image version (here, and across broker instances: a failed attempt
+            # leaves kryex/upgrade-failed on the pod it falls back to), so a new image that can't start never loops.
             if (may_upgrade and phase == "Running" and image and image != IMAGE and ip0
+                    and ann.get("kryex/upgrade-failed") != IMAGE and (name, IMAGE) not in self.tried
                     and not pod.get("metadata", {}).get("deletionTimestamp")):
                 try:
                     replace = await may_upgrade(Endpoint(ws_url=f"ws://{ip0}:8080", token=secrets["token"],
@@ -165,9 +177,10 @@ class GKEProvider:
                 except Exception:
                     replace = False
                 if replace:
-                    await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=5")
-                    await self._wait_gone(name, timeout=60)
-                    st, phase = 404, None
+                    self.tried.add((name, IMAGE))
+                    ip = await self._replace(name, image, app_version_for(secrets["device_id"]))
+                    return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"],
+                                    updated_at=self.updated_at.get(name, 0.0))
             if phase in ("Succeeded", "Failed") or (st == 200 and pod.get("metadata", {}).get("deletionTimestamp")):
                 await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
                 await self._wait_gone(name)
@@ -181,7 +194,32 @@ class GKEProvider:
                 if st not in (200, 201, 409):
                     raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
             ip = await self._wait_ready(name)
-        return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"])
+        return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"],
+                        updated_at=self.updated_at.get(name, 0.0))
+
+    async def _replace(self, name: str, old_image: str, app_version: str) -> str:
+        """Replace a running machine with this release's image (its disk, /data, stays). If the new image doesn't
+        start, go back to the old one, mark it so no broker tries this image on it again, and log it loudly."""
+        now = time.time()
+        log.info(json.dumps({"severity": "NOTICE", "message": f"machine {name}: replacing {old_image} with {IMAGE}"}))
+        await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=5")
+        await self._wait_gone(name, timeout=60)
+        st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
+            name, app_version, annotations={"kryex/updated-at": str(now), "kryex/updated-from": old_image}))
+        try:
+            if st not in (200, 201, 409):
+                raise RuntimeError(f"create failed: {st} {j.get('message', '')[:200]}")
+            ip = await self._wait_ready(name, timeout=180)
+            self.updated_at[name] = now
+            return ip
+        except Exception as e:
+            log.error(json.dumps({"severity": "ERROR", "message": f"machine {name}: new image {IMAGE} failed to start "
+                                  f"({e}); going back to {old_image}", "kx_event": "machine_upgrade_failed"}))
+            await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
+            await self._wait_gone(name, timeout=60)
+            await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
+                name, app_version, image=old_image, annotations={"kryex/upgrade-failed": IMAGE}))
+            return await self._wait_ready(name)
 
     async def _wait_gone(self, name: str, timeout: float = 30):
         end = time.monotonic() + timeout

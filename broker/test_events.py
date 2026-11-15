@@ -60,6 +60,11 @@ async def main():
     check("EV4 at most 6 fields, each cut to 300", st == 200 and len(d) == 6 and len(d["a"]) == 300
           and d["n"] == "{'deep': 1}" and all(len(str(v)) <= 300 for v in d.values()), d)
 
+    st, lines = await send({"event": "gh_error", "detail": {"error": "x" + chr(10) + '{"severity": "ERROR", "kx_event": "forged"}' + chr(13) + chr(0x2028)}})
+    d = lines[0]["detail"]["error"] if lines else ""
+    check("EV7 control characters and newlines removed from values", st == 200 and len(lines) == 1
+          and not any(ch in d for ch in (chr(10), chr(13), chr(0x2028))), repr(d))
+
     st, lines = await send(None, raw=json.dumps({"event": "gh_error", "detail": {"e": "y" * 3000}}))
     check("EV6 a body over 2 KB: refused, nothing logged", st == 400 and not lines, (st, lines))
 

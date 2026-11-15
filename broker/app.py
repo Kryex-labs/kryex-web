@@ -58,6 +58,8 @@ log = logging.getLogger("broker")
 signer = Signer(os.environ.get("SESSION_SECRET") or ("dev-" + "x" * 40 if not PROD else ""))
 limits = RateLimiter()
 open_ws: dict[str, int] = {}
+last_tab: dict[str, float] = {}                  # uid -> when this broker last had a tab open for them
+BROKER_STARTED = time.time()
 
 if PROD:
     for k, v in {"SESSION_SECRET": os.environ.get("SESSION_SECRET"), "SUPABASE_ANON_KEY": SUPABASE_ANON_KEY,
@@ -280,13 +282,15 @@ async def signin_page(request):
 def upgrade_check(uid: str, own_tabs: int):
     """For machines.ensure(): may this person's machine, running an older image, be replaced by this release's now?
     Only when nothing is using it: no other open tab through this broker, no tab attached to it, and the agent quiet
-    for a minute. (A machine from before this check can't say who is attached: the broker's own count decides.)"""
+    for a minute. A machine from before this check can't say whether a job is running with no tab open: it is replaced
+    only after this broker has had no tab for the person for 10 minutes (counted from the broker's start too)."""
     async def may_upgrade(endpoint) -> bool:
         if open_ws.get(uid, 0) > own_tabs:
             return False
         st = await machine_control(endpoint, {"status": True}, timeout=5)
         if "clients" not in st:
-            ok = "signed_in" in st                    # it answered (an older image): only the broker's count above
+            idle_for = time.time() - max(last_tab.get(uid, 0.0), BROKER_STARTED)
+            ok = "signed_in" in st and idle_for >= 600
         else:
             ok = st.get("clients") == 0 and int(st.get("quiet_s") or 0) >= 60
         log.info("machine for %s is on an older image: %s", uid[:8], "replacing it" if ok else "in use, keeping it")
@@ -416,11 +420,26 @@ async def api_events(request):
     if ev not in EVENTS:
         return json_error(400, "Unknown event.")
     detail = j.get("detail") if isinstance(j.get("detail"), dict) else {}
-    clean = {str(k)[:24]: (v if isinstance(v, (bool, int, float)) else str(v)[:300]) for k, v in list(detail.items())[:6]}
+    def text(v, n):   # no control characters or newlines: a value can't forge a log line
+        return re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", str(v))[:n]
+    clean = {text(k, 24): (v if isinstance(v, (bool, int, float)) else text(v, 300)) for k, v in list(detail.items())[:6]}
     print(json.dumps({"severity": "WARNING" if ev in ("gh_error", "gh_clone_failed") else "INFO",
                       "message": f"web event {ev}", "kx_event": ev, "uid": u["uid"], "detail": clean,
                       "mode": request.headers.get("Referer", "").rsplit("/", 1)[-1][:8]}), flush=True)
     return web.json_response({"ok": True})
+
+
+async def api_machine(request):
+    """{"updated_at": seconds} -- when the person's cloud machine was last replaced by a newer image (0 = never), so the
+    page can say once that anything running then was stopped and their files are kept."""
+    u = current_user(request)
+    if not u:
+        return json_error(401, "Signed out.")
+    try:
+        endpoint = await machines.ensure(u["uid"], lambda dev: web_credential(u["uid"], dev))
+    except Exception:
+        return web.json_response({"updated_at": 0})
+    return web.json_response({"updated_at": getattr(endpoint, "updated_at", 0.0) or 0})
 
 
 async def api_github_repos(request):
@@ -551,6 +570,7 @@ async def ws_relay(request: web.Request):
             presence.cancel()
     finally:
         open_ws[uid] = max(0, open_ws.get(uid, 1) - 1)
+        last_tab[uid] = time.time()
         if not ws.closed:
             await ws.close()
     return ws
@@ -604,6 +624,7 @@ def build_app() -> web.Application:
     app.router.add_post("/api/auth/collect", api_auth_collect)
     app.router.add_post("/api/signout", api_signout)
     app.router.add_post("/api/events", api_events)
+    app.router.add_get("/api/machine", api_machine)
     app.router.add_get("/api/github/repos", api_github_repos)
     app.router.add_get("/api/github/grants", api_github_grants)
     app.router.add_post("/api/github/grants", api_github_grants)
