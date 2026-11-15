@@ -18,7 +18,7 @@ RUN pip install --no-cache-dir -r /tmp/backend-requirements.txt -r /tmp/sandbox-
 
 COPY build/upstream/backend /app/backend
 COPY build/upstream/UPSTREAM.json /app/UPSTREAM.json
-COPY sandbox/sandboxd.py /app/sandboxd.py
+COPY sandbox/sandboxd.py sandbox/adopt.py /app/
 RUN python -m compileall -q /app/backend /app/sandboxd.py || true
 
 ENV DATA_DIR=/data BACKEND_DIR=/app/backend PORT=8080 PYTHONDONTWRITEBYTECODE=1

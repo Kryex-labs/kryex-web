@@ -1,0 +1,68 @@
+"""Assemble the browser app (build/web) from the upstream renderer + web/.
+
+    python scripts/sync_upstream.py      # first: copy kryex-code-main at a recorded commit
+    python scripts/build_web.py
+
+What changes from the desktop renderer, and only in this copy:
+  * web-host.js loads first and provides window.kryex (what Electron's preload does on the desktop).
+  * The Content-Security-Policy is tightened for a public site: no http: images, no localhost / 127.0.0.1
+    connections (a page touching the visitor's own network makes Chrome ask for local-network access),
+    WebSocket only to this same origin.
+  * Artifacts load artifact-kit/shell.html by URL (no kryex-artifact:// in a browser), in the same
+    sandbox="allow-scripts" frame the desktop uses: an opaque origin with no access to this site's cookies.
+  * Only the English locale; scripts preloaded from <head> so they download in parallel.
+"""
+import re
+import shutil
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE / "scripts"))
+import artifact_patch  # noqa: E402
+
+SRC = HERE / "build" / "upstream" / "prototype"
+OUT = HERE / "build" / "web"
+
+
+def swap(text: str, old: str, new: str) -> str:
+    assert text.count(old) == 1, f"expected exactly one: {old[:80]!r}"
+    return text.replace(old, new)
+
+
+def main():
+    if not SRC.exists():
+        sys.exit("run scripts/sync_upstream.py first")
+    if OUT.exists():
+        shutil.rmtree(OUT)
+    shutil.copytree(SRC, OUT)
+    for loc in (OUT / "locales").glob("*.js"):
+        if loc.name != "en-US.js":
+            loc.unlink()
+
+    html = (OUT / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', html)
+    assert m, "no CSP in index.html"
+    csp = m.group(1)
+    csp = swap(csp, " img-src 'self' data: blob: https: http:;", " img-src 'self' data: blob: https:;")
+    csp = re.sub(r" connect-src [^;]*;", " connect-src 'self' blob: data:;", csp)
+    for bad in ("http://127.0.0.1", "http://localhost", "kryex-artifact:"):
+        csp = csp.replace(f" {bad}:*", "").replace(f" {bad}", "")
+    assert "localhost" not in csp and "127.0.0.1" not in csp and " http:" not in csp, csp
+    html = html.replace(m.group(1), csp)
+
+    srcs = re.findall(r'<script src="([^"]+)"></script>', html)
+    preload = "".join(f'\n<link rel="preload" as="script" href="{s}">' for s in srcs)
+    html = swap(html, "<head>", "<head>\n<script src=\"web-host.js\"></script>" + preload)
+    html = swap(html, "<title>", "<meta name=\"robots\" content=\"noindex\">\n<title>")
+    (OUT / "index.html").write_text(html, encoding="utf-8")
+
+    artifact_patch.patch(OUT)
+    shutil.copy(HERE / "web" / "web-host.js", OUT / "web-host.js")
+    shutil.copy(HERE / "build" / "upstream" / "UPSTREAM.json", OUT / "UPSTREAM.json")
+    size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())
+    print(f"built {OUT} ({size / 1e6:.1f} MB); CSP: {csp}")
+
+
+if __name__ == "__main__":
+    main()

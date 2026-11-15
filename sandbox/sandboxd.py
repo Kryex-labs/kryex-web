@@ -43,6 +43,10 @@ MAX_LINE = 64 * 1024 * 1024           # one backend output line (a whole session
 # The only frame the renderer sends the backend (Electron's main.js forwards exactly `command: "rpc"`; everything
 # else is host-side). Notably a client can never send `type: "local_key"` and swap the backend's data key.
 ALLOWED_COMMANDS = {"rpc"}
+# The backend's own sign-in / sign-out / account-switch actions. Refused here: the broker signs the cloud machine in
+# as its owner, and a session inside must not be able to sign it out or into someone else.
+IDENTITY_PATHS = {f"/account/{a}" for a in ("signin", "signup", "verify-otp", "resend", "oauth", "signin-browser",
+                                            "signout", "sessions-signout", "providers")}
 
 
 def log(*a):
@@ -57,8 +61,10 @@ class Backend:
         self.ready = False
         self.client: ServerConnection | None = None
         self.last_activity = time.time()
+        self.restarting = False
 
-    async def start(self):
+    @staticmethod
+    def env() -> dict:
         env = {
             "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
             "HOME": f"{DATA_DIR}/home",
@@ -73,8 +79,26 @@ class Backend:
         for k in ("KRYEX_CLOUD_URL", "TZ"):
             if os.environ.get(k):
                 env[k] = os.environ[k]
-        for d in ("home", "roaming", "local", "logs", "workspace"):
+        return env
+
+    async def start(self):
+        env = self.env()
+        for d in ("home", "roaming", "local", "logs", "workspace", "roaming/Kryex"):
             os.makedirs(f"{DATA_DIR}/{d}", exist_ok=True)
+        # The device identity the broker assigned this cloud machine (Kryex Cloud checks the web credential in
+        # KRYEX_APP_VERSION against the signed-in person AND this id). Written before the backend reads it.
+        dev_id = os.environ.get("SANDBOX_DEVICE_ID", "")
+        dev_path = f"{DATA_DIR}/roaming/Kryex/device.json"
+        if dev_id and len(dev_id) == 32 and all(c in "0123456789abcdef" for c in dev_id):
+            try:
+                with open(dev_path, encoding="utf-8") as f:
+                    current = json.load(f).get("device_id")
+            except Exception:
+                current = None
+            if current != dev_id:
+                with open(dev_path, "w", encoding="utf-8") as f:
+                    json.dump({"device_id": dev_id, "label": "Kryex web · cloud machine", "platform": "web",
+                               "created_at": int(time.time())}, f)
         self.proc = await asyncio.create_subprocess_exec(
             sys.executable, f"{BACKEND_DIR}/http_server.py", "--mode", "stdio",
             cwd=BACKEND_DIR, env=env, limit=MAX_LINE,
@@ -84,7 +108,7 @@ class Backend:
         # (the desktop's Electron does the same with the OS keychain).
         await self.write({"type": "local_key", "key": DATA_KEY or None, "source": "kryex-web",
                           "problem": "" if DATA_KEY else "keystore-unavailable"})
-        asyncio.create_task(self.pump())
+        asyncio.create_task(self.pump(self.proc))
         log("backend started, pid", self.proc.pid)
 
     async def write(self, obj: dict):
@@ -93,11 +117,11 @@ class Backend:
         self.proc.stdin.write((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
         await self.proc.stdin.drain()
 
-    async def pump(self):
-        assert self.proc and self.proc.stdout
+    async def pump(self, proc: asyncio.subprocess.Process):
+        assert proc.stdout
         while True:
             try:
-                raw = await self.proc.stdout.readline()
+                raw = await proc.stdout.readline()
             except (asyncio.LimitOverrunError, ValueError):
                 log("dropped an oversized backend line")
                 continue
@@ -119,9 +143,51 @@ class Backend:
                     await c.send(line)
                 except Exception:
                     pass
-        code = await self.proc.wait()
+        code = await proc.wait()
+        if self.restarting or proc is not self.proc:
+            return                                         # stopped on purpose (sign-in); start() follows
         log("backend exited with", code, "- stopping the sandbox")
         os.kill(os.getpid(), signal.SIGTERM)               # the pod restarts or the broker recreates it
+
+    async def stop(self):
+        if self.proc and self.proc.returncode is None:
+            self.restarting = True
+            self.ready = False
+            try:
+                self.proc.stdin.close()                    # the backend's own clean shutdown on stdin EOF
+                await asyncio.wait_for(self.proc.wait(), 10)
+            except Exception:
+                self.proc.kill()
+                await self.proc.wait()
+
+    async def adopt(self, session: dict, owner: str) -> dict:
+        """Sign this machine in as its owner (sandbox/adopt.py), with the backend stopped, then start it again."""
+        await self.stop()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "adopt.py"),
+                cwd=BACKEND_DIR, env={**self.env(), "BACKEND_DIR": BACKEND_DIR},
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=None)
+            payload = json.dumps({"session": session, "owner": owner, "data_key": DATA_KEY}) + "\n"
+            stdout, _ = await asyncio.wait_for(proc.communicate(payload.encode()), 60)
+            try:
+                result = json.loads(stdout.decode().strip().splitlines()[-1])
+            except Exception:
+                result = {"ok": False, "kind": "crashed", "detail": "sign-in helper failed"}
+        finally:
+            self.restarting = False
+            await self.start()
+        return result
+
+    @staticmethod
+    def status() -> dict:
+        """Who this machine is signed in as (account.json's plain user_id; bearer fields stay encrypted)."""
+        try:
+            with open(f"{DATA_DIR}/roaming/Kryex/account.json", encoding="utf-8") as f:
+                acc = json.load(f)
+            return {"signed_in": bool(acc.get("license")), "user_id": acc.get("user_id", "")}
+        except Exception:
+            return {"signed_in": False, "user_id": ""}
 
 
 backend = Backend()
@@ -136,14 +202,34 @@ def _authorized(headers: Headers) -> bool:
 def process_request(conn: ServerConnection, request: Request) -> Response | None:
     if request.path == "/healthz":
         return conn.respond(200, "ok\n")
-    if request.path != "/ws":
+    if request.path not in ("/ws", "/control"):
         return conn.respond(404, "not found\n")
     if not _authorized(request.headers):
         return conn.respond(401, "unauthorized\n")
     return None
 
 
+async def control(conn: ServerConnection):
+    """The broker's private channel: {"status": true} -> who this machine is signed in as;
+    {"adopt": <Supabase session>, "owner": "<user id>"} -> sign it in as its owner. One request per connection."""
+    try:
+        req = json.loads(await asyncio.wait_for(conn.recv(), 15))
+    except Exception:
+        return
+    if not isinstance(req, dict):
+        return
+    if req.get("status"):
+        await conn.send(json.dumps(backend.status()))
+    elif isinstance(req.get("adopt"), dict) and isinstance(req.get("owner"), str):
+        log("signing in as the owner")
+        result = await backend.adopt(req["adopt"], req["owner"])
+        log("sign-in", "ok" if result.get("ok") else f"failed: {result.get('kind')}")
+        await conn.send(json.dumps(result))
+
+
 async def handler(conn: ServerConnection):
+    if conn.request.path == "/control":
+        return await control(conn)
     # One client at a time (the broker). A newer connection replaces the old one: a reload, or the same
     # session opened from the desktop app after the web.
     old, backend.client = backend.client, conn
@@ -162,6 +248,12 @@ async def handler(conn: ServerConnection):
             except ValueError:
                 continue
             if not isinstance(obj, dict) or obj.get("command") not in ALLOWED_COMMANDS:
+                continue
+            path = str(obj.get("path") or "")
+            if path in IDENTITY_PATHS:
+                # Who this cloud machine belongs to is decided by the web sign-in, never from inside it.
+                await conn.send(json.dumps({"id": obj.get("id"), "type": "response", "status": 403, "body": {
+                    "ok": False, "error": "Sign-in is managed by app.kryexlabs.com. Sign out or switch accounts there."}}))
                 continue
             await backend.write(obj)
     except ConnectionClosed:
