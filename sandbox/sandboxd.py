@@ -1,0 +1,195 @@
+"""sandboxd — the host inside each Kryex web sandbox.
+
+Starts the Kryex Code backend (the desktop app's own http_server.py, unchanged) in stdio mode and relays its
+line-delimited JSON frames over ONE authenticated WebSocket to the broker. It plays the part Electron's main
+process plays on the desktop: it hands the backend its local data key, maps the backend's "ready" frame to the
+renderer's host_event, and keeps the backend running across reconnects.
+
+Security (docs/SECURITY.md):
+  * Only the broker can connect: every WebSocket must present the session's token (constant-time compare).
+    The pod has no public address; NetworkPolicy allows ingress from the broker only.
+  * Frames from the client are size-capped and must be one of the bridge's known shapes; anything else is dropped.
+  * The backend runs as this (non-root) user with its data under /data; no cloud credentials exist in the pod.
+
+Environment (set by the broker when it creates the pod):
+  SANDBOX_TOKEN     secret the broker must present (required)
+  SANDBOX_DATA_KEY  base64 32-byte key for the backend's secret store (required)
+  BACKEND_DIR       where http_server.py lives (default /app/backend)
+  DATA_DIR          persistent session data (default /data)
+  KRYEX_APP_VERSION reported to Kryex Cloud (default web)
+"""
+from __future__ import annotations
+
+import asyncio
+import hmac
+import json
+import os
+import signal
+import sys
+import time
+
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.datastructures import Headers
+from websockets.exceptions import ConnectionClosed
+from websockets.http11 import Request, Response
+
+TOKEN = os.environ.get("SANDBOX_TOKEN", "")
+DATA_KEY = os.environ.get("SANDBOX_DATA_KEY", "")
+BACKEND_DIR = os.environ.get("BACKEND_DIR", "/app/backend")
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+PORT = int(os.environ.get("PORT", "8080"))
+MAX_FRAME = 16 * 1024 * 1024          # attachments (images, PDFs) travel inline as base64
+MAX_LINE = 64 * 1024 * 1024           # one backend output line (a whole session load can be large)
+# The only frame the renderer sends the backend (Electron's main.js forwards exactly `command: "rpc"`; everything
+# else is host-side). Notably a client can never send `type: "local_key"` and swap the backend's data key.
+ALLOWED_COMMANDS = {"rpc"}
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), "sandboxd:", *a, file=sys.stderr, flush=True)
+
+
+class Backend:
+    """The Kryex backend process; outlives any one client connection."""
+
+    def __init__(self):
+        self.proc: asyncio.subprocess.Process | None = None
+        self.ready = False
+        self.client: ServerConnection | None = None
+        self.last_activity = time.time()
+
+    async def start(self):
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": f"{DATA_DIR}/home",
+            "APPDATA": f"{DATA_DIR}/roaming",
+            "LOCALAPPDATA": f"{DATA_DIR}/local",
+            "KRYEX_LOG_DIR": f"{DATA_DIR}/logs",
+            "KRYEX_APP_VERSION": os.environ.get("KRYEX_APP_VERSION", "web"),
+            "PYTHONUTF8": "1",
+            "PYTHONUNBUFFERED": "1",
+            "LANG": "C.UTF-8",
+        }
+        for k in ("KRYEX_CLOUD_URL", "TZ"):
+            if os.environ.get(k):
+                env[k] = os.environ[k]
+        for d in ("home", "roaming", "local", "logs", "workspace"):
+            os.makedirs(f"{DATA_DIR}/{d}", exist_ok=True)
+        self.proc = await asyncio.create_subprocess_exec(
+            sys.executable, f"{BACKEND_DIR}/http_server.py", "--mode", "stdio",
+            cwd=BACKEND_DIR, env=env, limit=MAX_LINE,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=None,
+        )
+        # The backend's secret store: on non-Windows hosts the host hands it a key at startup
+        # (the desktop's Electron does the same with the OS keychain).
+        await self.write({"type": "local_key", "key": DATA_KEY or None, "source": "kryex-web",
+                          "problem": "" if DATA_KEY else "keystore-unavailable"})
+        asyncio.create_task(self.pump())
+        log("backend started, pid", self.proc.pid)
+
+    async def write(self, obj: dict):
+        if not self.proc or not self.proc.stdin:
+            return
+        self.proc.stdin.write((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
+        await self.proc.stdin.drain()
+
+    async def pump(self):
+        assert self.proc and self.proc.stdout
+        while True:
+            try:
+                raw = await self.proc.stdout.readline()
+            except (asyncio.LimitOverrunError, ValueError):
+                log("dropped an oversized backend line")
+                continue
+            if not raw:
+                break
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue                                   # stray print from a library: not a frame
+            if obj.get("type") == "ready":
+                self.ready = True
+                line = json.dumps({"type": "host_event", "event": "backend-ready"})
+            c = self.client
+            if c is not None:
+                try:
+                    await c.send(line)
+                except Exception:
+                    pass
+        code = await self.proc.wait()
+        log("backend exited with", code, "- stopping the sandbox")
+        os.kill(os.getpid(), signal.SIGTERM)               # the pod restarts or the broker recreates it
+
+
+backend = Backend()
+
+
+def _authorized(headers: Headers) -> bool:
+    auth = headers.get("Authorization", "")
+    given = auth[7:] if auth.startswith("Bearer ") else ""
+    return bool(TOKEN) and hmac.compare_digest(given.encode(), TOKEN.encode())
+
+
+def process_request(conn: ServerConnection, request: Request) -> Response | None:
+    if request.path == "/healthz":
+        return conn.respond(200, "ok\n")
+    if request.path != "/ws":
+        return conn.respond(404, "not found\n")
+    if not _authorized(request.headers):
+        return conn.respond(401, "unauthorized\n")
+    return None
+
+
+async def handler(conn: ServerConnection):
+    # One client at a time (the broker). A newer connection replaces the old one: a reload, or the same
+    # session opened from the desktop app after the web.
+    old, backend.client = backend.client, conn
+    if old is not None:
+        await old.close(4000, "replaced by a newer connection")
+    log("client attached")
+    if backend.ready:
+        await conn.send(json.dumps({"type": "host_event", "event": "backend-ready"}))
+    try:
+        async for msg in conn:
+            backend.last_activity = time.time()
+            if isinstance(msg, bytes) or len(msg) > MAX_FRAME:
+                continue
+            try:
+                obj = json.loads(msg)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict) or obj.get("command") not in ALLOWED_COMMANDS:
+                continue
+            await backend.write(obj)
+    except ConnectionClosed:
+        pass                                               # replaced, reloaded, or the network dropped: normal
+    finally:
+        if backend.client is conn:
+            backend.client = None
+        log("client detached")
+
+
+async def main():
+    if not TOKEN:
+        log("SANDBOX_TOKEN is not set: refusing to start")
+        sys.exit(2)
+    await backend.start()
+    stop = asyncio.get_running_loop().create_future()
+    for s in (signal.SIGTERM, signal.SIGINT):
+        try:
+            asyncio.get_running_loop().add_signal_handler(s, lambda: stop.done() or stop.set_result(None))
+        except NotImplementedError:
+            pass                                           # Windows (local tests only)
+    async with serve(handler, "0.0.0.0", PORT, process_request=process_request, max_size=MAX_FRAME,
+                     ping_interval=20, ping_timeout=40):
+        log("listening on", PORT)
+        await stop
+    if backend.proc and backend.proc.returncode is None:
+        backend.proc.terminate()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

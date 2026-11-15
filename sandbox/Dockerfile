@@ -1,0 +1,29 @@
+# Kryex web sandbox: one per session (docs/ARCHITECTURE.md, docs/SECURITY.md).
+# Build from the repo root after `python scripts/sync_upstream.py`:
+#   docker build -f sandbox/Dockerfile -t kryex-sandbox .
+FROM python:3.12-slim-bookworm
+
+# Tools the agent's run_command uses on a repo. No compilers for the image itself; no SSH server.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates curl ripgrep procps \
+ && rm -rf /var/lib/apt/lists/*
+
+# Unprivileged user; the pod runs it with a read-only root filesystem (only /data and /tmp writable).
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin kryex
+
+COPY build/upstream/backend/requirements.txt /tmp/backend-requirements.txt
+COPY sandbox/requirements.txt /tmp/sandbox-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/backend-requirements.txt -r /tmp/sandbox-requirements.txt \
+ && rm /tmp/*-requirements.txt
+
+COPY build/upstream/backend /app/backend
+COPY build/upstream/UPSTREAM.json /app/UPSTREAM.json
+COPY sandbox/sandboxd.py /app/sandboxd.py
+RUN python -m compileall -q /app/backend /app/sandboxd.py || true
+
+ENV DATA_DIR=/data BACKEND_DIR=/app/backend PORT=8080 PYTHONDONTWRITEBYTECODE=1
+RUN mkdir -p /data && chown kryex:kryex /data
+USER 10001
+WORKDIR /data
+EXPOSE 8080
+CMD ["python", "/app/sandboxd.py"]
