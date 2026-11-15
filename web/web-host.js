@@ -108,6 +108,27 @@
     for (const cb of listeners) { try { cb(line); } catch (e) { console.error(e); } }
   }
 
+  // The cloud machine says it isn't signed in as this person (its sign-in lapsed or was revoked): on the web, signing
+  // in is app.kryexlabs.com's own page, never the desktop app's popup. Sign out of the web app (or /signin would send a
+  // still-valid cookie straight back here) and sign in again, which signs the machine in. At most once a minute, so a
+  // machine that can't be signed in shows a message instead of looping.
+  function reauth() {
+    let last = 0;
+    try { last = Number(sessionStorage.getItem('kxw-reauth')) || 0; } catch { /* storage blocked */ }
+    if (Date.now() - last < 60000) {
+      banner('Your Kryex cloud machine couldn’t sign in. Reload the page, or sign out and in again.');
+      return;
+    }
+    try { sessionStorage.setItem('kxw-reauth', String(Date.now())); } catch { /* storage blocked */ }
+    forgetAll();
+    fetch('/api/signout', { method: 'POST', credentials: 'same-origin' })
+      .finally(() => location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`));
+  }
+  window.addEventListener('kryex:account-state', (e) => {
+    const st = (e && e.detail) || {};
+    if (ready && !fromSnapshot && st.signed_in === false && !st.locked) reauth();
+  });
+
   function banner(text) {
     if (!document.body) {                       // the connection starts in <head>, before <body> exists
       document.addEventListener('DOMContentLoaded', () => banner(text), { once: true });
@@ -179,7 +200,7 @@
       stats.closes.push(ev.code);
       ws = null;
       failPending('The connection to your Kryex cloud machine was interrupted. Try again in a moment.');
-      if (ev.code === 4401) { location.href = `/signin?next=${encodeURIComponent(location.pathname)}`; return; }
+      if (ev.code === 4401) { reauth(); return; }
       if (ev.code === 4429) { banner(ev.reason || 'Too many open sessions. Close one and reload.'); return; }
       banner(ready ? 'Reconnecting to your Kryex cloud…' : 'Starting your Kryex cloud machine…');
       setTimeout(connect, backoff);
@@ -537,6 +558,16 @@
       if (r) { shown = r; chip(); }
     });
 
+    // What happened in the GitHub steps goes to the broker's log (broker/app.py /api/events): event names and short
+    // errors only, never repo contents or tokens. Best effort: a failed report never affects the page.
+    const track = (event, detail) => {
+      try {
+        fetch('/api/events', { method: 'POST', credentials: 'same-origin', keepalive: true,
+          headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event, detail: detail || {} }) }).catch(() => {});
+      } catch { /* ignore */ }
+    };
+    const toChat = () => { track('gh_back_to_chat'); location.href = '/chat'; };
+
     let dlg = null;
     function close() { dlg?.remove(); dlg = null; }
     document.addEventListener('keydown', (e) => { if (dlg && e.key === 'Escape' && shown) close(); });
@@ -556,11 +587,33 @@
     function wireClose(box) { box.querySelector('.kxw-gh-x')?.addEventListener('click', close); }
 
     function message(title, sub, actions, focus) {
+      if (!shown) actions = [...actions, { label: 'Cancel and back to Chat', run: toChat }];
       const box = frame(head(title, sub) + `<div class="kxw-gh-actions">${actions.map((a, i) =>
         `<button type="button" class="btn ${i === 0 ? 'btn-primary' : 'btn-outline'}" data-i="${i}">${esc(a.label)}</button>`).join('')}</div>`);
       wireClose(box);
       box.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => actions[+b.dataset.i].run(b)));
       if (focus != null) setTimeout(() => box.querySelector(`[data-i="${focus}"]`)?.focus(), 0);
+    }
+
+    // The first screen in the Code tab for someone who hasn't connected GitHub: what they get, one big button, and a
+    // plain way back to Chat.
+    function welcome(reconnect) {
+      const perks = [
+        ['i-code', 'Build in your real repos', 'Kryex reads, edits, runs and tests your code on your own cloud machine.'],
+        ['i-layers', 'Every session under its repo', 'Pick a repo and your sessions stay grouped with it. Switch repos any time.'],
+        ['i-shield', 'You decide what it can change', 'Read-only unless you allow pushing. Deleting branches is never allowed.'],
+      ];
+      const box = frame('<div class="kxw-gh-welcome">'
+        + '<svg class="ico kxw-gh-mark" aria-hidden="true"><use href="#i-github"/></svg>'
+        + `<h2 id="kxw-gh-title">${reconnect ? 'Reconnect GitHub to keep building' : 'Connect GitHub to start building'}</h2>`
+        + `<ul class="kxw-gh-perks">${perks.map(([ic, t, d]) => `<li><svg class="ico" aria-hidden="true"><use href="#${ic}"/></svg>`
+          + `<div><b>${esc(t)}</b><span>${esc(d)}</span></div></li>`).join('')}</ul>`
+        + `<button type="button" class="btn btn-primary kxw-gh-big" data-go>${reconnect ? 'Reconnect GitHub' : 'Connect GitHub'}</button>`
+        + '<button type="button" class="btn btn-outline kxw-gh-big kxw-gh-back" data-back>Cancel and back to Chat</button>'
+        + '</div>');
+      box.querySelector('[data-go]').addEventListener('click', () => { track('gh_connect_click', { reconnect: !!reconnect }); connectFlow('connect'); });
+      box.querySelector('[data-back]').addEventListener('click', toChat);
+      setTimeout(() => box.querySelector('[data-go]')?.focus(), 0);
     }
 
     async function waitFor(check, ms = 180000) {
@@ -599,14 +652,43 @@
       const r = await rpc(kind === 'install' ? '/connectors/install' : '/connectors/connect', { slug: 'github' });
       const url = r.body && (r.body.authorize_url || r.body.install_url);
       if (!url || !/^https:\/\//.test(url)) {
+        track('gh_error', { where: kind, status: r.status, error: (r.body && r.body.error) || '' });
         message('GitHub didn’t open', (r.body && r.body.error) || 'Try again in a moment.', [{ label: 'Try again', run: () => openPicker() }]);
         return;
       }
+      track(kind === 'install' ? 'gh_install_started' : 'gh_connect_started');
       window.open(url, '_blank', 'noopener,noreferrer');
       message(kind === 'install' ? 'Choose repos on GitHub' : 'Finish on GitHub',
         'A GitHub tab opened. Approve Kryex there and come back: this updates by itself.', [{ label: 'I’m done', run: () => openPicker() }]);
-      const done = await waitFor(async () => (kind === 'install' ? (await loadRepos()).length > 0 : (await githubState()) === 'connected'));
+      const done = await waitFor(async () => {
+        if (kind === 'install') return (await loadRepos()).length > 0;
+        // connected, or connected but the app isn't installed yet: either way GitHub said yes; the picker shows the next step
+        return ['connected', 'needs_install'].includes(await githubState());
+      });
+      track(done ? `gh_${kind}_done` : `gh_${kind}_waiting_gave_up`);
       if (done && dlg) openPicker();
+    }
+
+    const githubWho = async () => {
+      try {
+        const r = await rpc('/connectors/status', { slug: 'github' });
+        return (r.body && r.body.connection && r.body.connection.account_label) || '';
+      } catch { return ''; }
+    };
+
+    // Another GitHub account: disconnect this one (the repos this machine was allowed stay listed in Kryex, but use the
+    // new account's access), then sign in again. GitHub signs in as whoever is signed in to github.com in this browser.
+    function switchAccount() {
+      message('Use a different GitHub account?',
+        'Kryex disconnects the GitHub account it uses now, then opens GitHub to connect another. GitHub uses the account '
+          + 'you are signed in to on github.com in this browser: sign in to the other account there first, or switch on GitHub’s page.',
+        [{ label: 'Disconnect and connect another', run: async (btn) => {
+          btn.disabled = true;
+          track('gh_switch_account');
+          try { await rpc('/connectors/disconnect', { slug: 'github' }); } catch { /* connect replaces it anyway */ }
+          connectFlow('connect');
+        } },
+         { label: 'Keep this account', run: () => openPicker() }], 1);
     }
 
     async function openPicker() {
@@ -622,12 +704,13 @@
             return message('Choose which repos Kryex can use', 'Install the Kryex GitHub App on your account or organization and pick the repos.',
               [{ label: 'Choose repos on GitHub', run: () => connectFlow('install') }]);
           }
-          return message(st === 'reauth_required' ? 'Reconnect GitHub' : 'Connect GitHub to start',
-            'Kryex works on your GitHub repos in the Code tab. Connect your GitHub account, then pick a repo.',
-            [{ label: st === 'reauth_required' ? 'Reconnect GitHub' : 'Connect GitHub', run: () => connectFlow('connect') }]);
+          track('gh_welcome', { state: st });
+          return welcome(st === 'reauth_required');
         }
+        track('gh_error', { where: 'repos', status: e.status || 0, error: e.message });
         return message('Couldn’t load your repos', e.message, [{ label: 'Try again', run: () => openPicker() }]);
       }
+      track('gh_repos', { count: repos.length });
       if (!repos.length) {
         return message('No repos shared with Kryex yet', 'Choose the repos Kryex can work on, on GitHub.',
           [{ label: 'Choose repos on GitHub', run: () => connectFlow('install') }]);
@@ -638,7 +721,9 @@
         + '<label class="kxw-gh-push"><input type="checkbox" class="kxw-gh-push-box"> Let Kryex push changes to the repo I pick'
         + '<span>Off: Kryex can read and edit it on your cloud machine, but not push. Deleting branches is never allowed. '
         + 'Use GitHub branch protection for force pushes.</span></label>'
-        + '<button type="button" class="kxw-gh-more">Missing a repo? Choose which repos Kryex can use</button>');
+        + '<div class="kxw-gh-account"><span class="kxw-gh-who"></span>'
+        + '<button type="button" class="kxw-gh-more">Choose which repos Kryex can use</button>'
+        + '<button type="button" class="kxw-gh-more kxw-gh-switch">Use a different GitHub account</button></div>');
       wireClose(box);
       const list = box.querySelector('.kxw-gh-list');
       const render = (q) => {
@@ -652,7 +737,9 @@
       };
       const search = box.querySelector('.kxw-gh-search');
       search.addEventListener('input', () => render(search.value));
-      box.querySelector('.kxw-gh-more').addEventListener('click', () => connectFlow('install'));
+      box.querySelector('.kxw-gh-more:not(.kxw-gh-switch)').addEventListener('click', () => connectFlow('install'));
+      box.querySelector('.kxw-gh-switch').addEventListener('click', () => switchAccount());
+      githubWho().then((who) => { const el = box.querySelector('.kxw-gh-who'); if (el && who) el.textContent = `Connected as ${who}`; });
       render('');
       setTimeout(() => search.focus(), 0);
     }
@@ -667,7 +754,9 @@
         window.__kryexNewSession?.();                       // a fresh session first: an open conversation never moves
         await window.__kryexSwitchWorkspace?.(r.body.path);
         shown = repoOf(r.body.path); chip(); close();
+        track('gh_clone_ok', { push: !!canPush });
       } catch (e) {
+        track('gh_clone_failed', { error: e.message });
         message(`Couldn’t get ${fullName}`, e.message,
           [{ label: 'Try again', run: () => pick(fullName, canPush) }, { label: 'Pick another repo', run: () => openPicker() }]);
       }

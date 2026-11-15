@@ -277,6 +277,23 @@ async def signin_page(request):
         "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")})
 
 
+def upgrade_check(uid: str, own_tabs: int):
+    """For machines.ensure(): may this person's machine, running an older image, be replaced by this release's now?
+    Only when nothing is using it: no other open tab through this broker, no tab attached to it, and the agent quiet
+    for a minute. (A machine from before this check can't say who is attached: the broker's own count decides.)"""
+    async def may_upgrade(endpoint) -> bool:
+        if open_ws.get(uid, 0) > own_tabs:
+            return False
+        st = await machine_control(endpoint, {"status": True}, timeout=5)
+        if "clients" not in st:
+            ok = "signed_in" in st                    # it answered (an older image): only the broker's count above
+        else:
+            ok = st.get("clients") == 0 and int(st.get("quiet_s") or 0) >= 60
+        log.info("machine for %s is on an older image: %s", uid[:8], "replacing it" if ok else "in use, keeping it")
+        return ok
+    return may_upgrade
+
+
 _prewarming: dict[str, asyncio.Task] = {}
 
 
@@ -289,7 +306,7 @@ def prewarm(uid: str) -> None:
 
     async def run():
         try:
-            await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+            await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_check(uid, 0))
         except Exception as e:
             log.info("prewarm for %s: %s", uid[:8], e)
         finally:
@@ -366,11 +383,44 @@ async def _cloud_github(u: dict, method: str, path: str, body: bytes = b"") -> w
                 if r.status == 200:
                     return web.json_response({"ok": True, **(j if isinstance(j, dict) else {})})
                 detail = (j or {}).get("detail") if isinstance(j, dict) else ""
+                print(json.dumps({"severity": "WARNING", "message": f"github {method} {path} -> {r.status}",
+                                  "kx_event": "gh_cloud_refused", "uid": u["uid"], "status": r.status,
+                                  "detail": str(detail)[:300] if isinstance(detail, str) else ""}), flush=True)
                 return json_error(r.status if r.status in (401, 403, 404, 409, 422, 429) else 502,
                                   detail if isinstance(detail, str) and detail else "GitHub isn't available right now.")
     except Exception as e:
         log.warning("github: cloud call failed: %s", e)
         return json_error(502, "Couldn't reach Kryex Cloud. Try again in a moment.")
+
+
+# ── what happened in the browser (GitHub steps and their errors), for support ──
+# One JSON log line per event in Cloud Logging (jsonPayload.kx_event): the person's id, an event name from a fixed list
+# and a few short fields. Never repo contents, tokens or emails. Rate-limited per person.
+EVENTS = {"gh_welcome", "gh_connect_click", "gh_connect_started", "gh_connect_done", "gh_connect_waiting_gave_up",
+          "gh_install_started", "gh_install_done", "gh_install_waiting_gave_up", "gh_repos", "gh_clone_ok",
+          "gh_clone_failed", "gh_error", "gh_back_to_chat", "gh_switch_account"}
+
+
+async def api_events(request):
+    u = current_user(request)
+    if not u or not same_origin(request):
+        return json_error(401, "Signed out.")
+    if not limits.allow(f"user:{u['uid']}:events", 60, 60)[0]:
+        return web.json_response({"ok": True})                 # over the limit: dropped quietly
+    try:
+        raw = await request.content.read(2049)
+        j = json.loads(raw) if len(raw) <= 2048 else {}
+    except Exception:
+        j = {}
+    ev = j.get("event") if isinstance(j, dict) else None
+    if ev not in EVENTS:
+        return json_error(400, "Unknown event.")
+    detail = j.get("detail") if isinstance(j.get("detail"), dict) else {}
+    clean = {str(k)[:24]: (v if isinstance(v, (bool, int, float)) else str(v)[:300]) for k, v in list(detail.items())[:6]}
+    print(json.dumps({"severity": "WARNING" if ev in ("gh_error", "gh_clone_failed") else "INFO",
+                      "message": f"web event {ev}", "kx_event": ev, "uid": u["uid"], "detail": clean,
+                      "mode": request.headers.get("Referer", "").rsplit("/", 1)[-1][:8]}), flush=True)
+    return web.json_response({"ok": True})
 
 
 async def api_github_repos(request):
@@ -484,7 +534,7 @@ async def ws_relay(request: web.Request):
     open_ws[uid] = open_ws.get(uid, 0) + 1
     try:
         try:
-            endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+            endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_check(uid, 1))
             if not DEV_SKIP_SIGNIN_TO_MACHINE:
                 st = await machine_control(endpoint, {"status": True}, timeout=15)
                 if not st.get("signed_in") or st.get("user_id") != uid:
@@ -553,6 +603,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/me", api_me)
     app.router.add_post("/api/auth/collect", api_auth_collect)
     app.router.add_post("/api/signout", api_signout)
+    app.router.add_post("/api/events", api_events)
     app.router.add_get("/api/github/repos", api_github_repos)
     app.router.add_get("/api/github/grants", api_github_grants)
     app.router.add_post("/api/github/grants", api_github_grants)

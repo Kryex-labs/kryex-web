@@ -145,13 +145,29 @@ class GKEProvider:
                                           "&fieldSelector=status.phase%3DRunning")
         return len(j.get("items") or []) if st == 200 else 0
 
-    async def ensure(self, user_id: str, app_version_for) -> Endpoint:
+    async def ensure(self, user_id: str, app_version_for, may_upgrade=None) -> Endpoint:
+        """The person's machine, started if needed. may_upgrade(endpoint) -> bool: asked when the running machine is on
+        an older image than this release; True replaces it now (its disk, /data, stays). Without it, a machine keeps
+        its image until it stops by itself."""
         name = machine_name(user_id)
         lock = self.locks.setdefault(name, asyncio.Lock())
         async with lock:
             secrets = await self._secrets(name)
             st, pod = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/pods/{name}")
             phase = (pod.get("status") or {}).get("phase") if st == 200 else None
+            image = ((pod.get("spec") or {}).get("containers") or [{}])[0].get("image") if st == 200 else None
+            ip0 = (pod.get("status") or {}).get("podIP") if st == 200 else None
+            if (may_upgrade and phase == "Running" and image and image != IMAGE and ip0
+                    and not pod.get("metadata", {}).get("deletionTimestamp")):
+                try:
+                    replace = await may_upgrade(Endpoint(ws_url=f"ws://{ip0}:8080", token=secrets["token"],
+                                                         device_id=secrets["device_id"]))
+                except Exception:
+                    replace = False
+                if replace:
+                    await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=5")
+                    await self._wait_gone(name, timeout=60)
+                    st, phase = 404, None
             if phase in ("Succeeded", "Failed") or (st == 200 and pod.get("metadata", {}).get("deletionTimestamp")):
                 await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
                 await self._wait_gone(name)

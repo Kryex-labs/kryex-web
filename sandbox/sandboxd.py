@@ -279,7 +279,10 @@ async def control(conn: ServerConnection):
     if not isinstance(req, dict):
         return
     if req.get("status"):
-        await conn.send(json.dumps(backend.status()))
+        # clients / quiet_s: whether a tab is open or the agent worked recently -- the broker only replaces a machine
+        # running an older image when neither (broker/gke.py ensure()).
+        await conn.send(json.dumps({**backend.status(), "clients": len(backend.clients),
+                                    "quiet_s": int(time.time() - backend.last_activity)}))
     elif isinstance(req.get("adopt"), dict) and isinstance(req.get("owner"), str):
         log("signing in as the owner")
         result = await backend.adopt(req["adopt"], req["owner"])
