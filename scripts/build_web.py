@@ -60,16 +60,39 @@ def main():
     html = swap(html, "<head>", f"<head>\n<script src=\"web-host.js?v={ver('web-host.js')}\"></script>" + preload)
     html = swap(html, "<title>", "<meta name=\"robots\" content=\"noindex\">\n"
                 f"<link rel=\"stylesheet\" href=\"web.css?v={ver('web.css')}\">\n<title>")
-    # The desktop's window controls (minimise / maximise / close) become the Chat / Code switch.
+    # The desktop's window controls (minimise / maximise / close) have no meaning in a browser tab. In their place: a
+    # compact Chat / Code switch that shows only while the sidebar is collapsed (web.css).
+    def switch(extra: str = "") -> str:
+        icon = lambda i: f'<svg class="ico ico-sm" aria-hidden="true"><use href="#i-{i}"/></svg>'
+        return (f'<nav class="kxw-tabs{extra}" aria-label="Chat or Code">'
+                f'<a href="/chat" data-mode="chat" title="Chat" aria-label="Chat">{icon("chat")}</a>'
+                f'<a href="/code" data-mode="code" title="Code" aria-label="Code">{icon("code")}</a></nav>')
     wc = re.search(r'\n\s*<div class="win-controls">.*?</div>', html, re.S)
     assert wc, "no win-controls in index.html"
-    html = html.replace(wc.group(0), '\n      <nav class="kxw-tabs" aria-label="Kryex">'
-                        '<a href="/chat" data-mode="chat">Chat</a><a href="/code" data-mode="code">Code</a></nav>', 1)
+    html = html.replace(wc.group(0), "\n      " + switch(" kxw-tabs-bar"), 1)
+    # The sidebar opens like claude.ai's: [collapse] Kryex ............ [chat][code]. Its collapse button works the
+    # title bar's own #toggle-sidebar (web-host.js), which shows only while the sidebar is collapsed (web.css).
+    brand = ('<div class="kxw-brand">'
+             '<button type="button" class="btn btn-icon kxw-side-toggle" title="Close sidebar (Ctrl+B)" '
+             'aria-label="Close sidebar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-panel-left"/></svg></button>'
+             '<a class="kxw-logo" href="/chat" aria-label="Kryex Labs">'
+             '<img src="assets/img/kryex-labs-mark.png" alt="" width="22" height="20"><span>Kryex</span></a>'
+             + switch() + '</div>')
+    html = swap(html, '<div class="sidebar-top">', '<div class="sidebar-top">\n        ' + brand)
+    # Full-height sidebar (claude.ai): the sidebar and its resize handle leave .main and sit beside the title bar, in
+    # their own grid column (web.css lays .app out as  side | titlebar / side | main).
+    side = re.search(r'\n\s*<nav class="sidebar">.*?</nav>\s*<div class="sidebar-resizer" id="sidebar-resizer"></div>',
+                     html, re.S)
+    assert side, "sidebar + resizer not found together in index.html"
+    html = html.replace(side.group(0), "", 1)
+    html = swap(html, '<header class="titlebar">',
+                '<div class="kxw-side">\n      ' + side.group(0).strip() + '\n    </div>\n    <header class="titlebar">')
     (OUT / "index.html").write_text(html, encoding="utf-8")
 
     artifact_patch.patch(OUT)
     shutil.copy(HERE / "web" / "web-host.js", OUT / "web-host.js")
     shutil.copy(HERE / "web" / "web.css", OUT / "web.css")
+    shutil.copy(HERE / "web" / "kryex-mark.png", OUT / "assets" / "img" / "kryex-labs-mark.png")   # the real Kryex Labs mark (website's own)
     shutil.copy(HERE / "build" / "upstream" / "UPSTREAM.json", OUT / "UPSTREAM.json")
     minify_and_compress(OUT)
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())

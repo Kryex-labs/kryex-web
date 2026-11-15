@@ -45,10 +45,44 @@
     window.addEventListener('load', () => setTimeout(() => {
       pageLoaded = true;
       held.splice(0).forEach(deliver);
+      setTimeout(openFromSnapshot, SNAP_AFTER_MS);
     }, 20), { once: true });
   }
 
-  const stats = { delivered: 0, heldMax: 0, early: 0, readyIn: 0, sent: 0, opens: 0, closes: [] };
+  /* ── Instant start ──────────────────────────────────────────────────────
+     A machine that was stopped takes ~13 s to come back (Google attaches its private disk). Rather than a skeleton for
+     that long, the app opens at once on the last answers this browser saw to a few READ-ONLY startup calls (sessions,
+     models, account, home), with a note that the machine is starting. When the real machine says "ready", every module
+     reloads live data (they all listen for backend-ready). Nothing that changes anything is ever answered from here:
+     those calls wait for the machine. Kept per account (the page names an opaque account tag; no tag, no copy) and
+     wiped on sign-out. */
+  const SNAP_AFTER_MS = 800;                     // a running machine is usually ready before this
+  const SNAP_MAX_BYTES = 400 * 1024;
+  const SNAP_PATHS = new Set(['/code/sessions/list', '/models/list', '/models/version', '/account/state',
+    '/code/home/summary', '/code/home/git', '/secrets/status', '/code/usage/dashboard', '/code/artifact/list',
+    '/account/rating-config', '/account/reports-unread', '/account/usage-decisions', '/code/processes/list',
+    '/code/memory/state', '/code/resume_notifications', '/code/held_calls', '/code/thinking/get', '/gateway/policy']);
+  const ACCOUNT = (document.querySelector('meta[name="kx-account"]') || {}).content || '';
+  const SNAP_KEY = ACCOUNT ? `snap:${ACCOUNT}` : '';
+  let snap = SNAP_KEY ? store.get(SNAP_KEY, {}) : {};
+  if (!snap || typeof snap !== 'object') snap = {};
+  const snapAsked = new Map();                   // rpc id -> snapshot key, to remember the live answer
+  let fromSnapshot = false;                      // the app opened on the copy; the machine isn't ready yet
+  const snapKey = (m) => `${m.method || 'POST'} ${m.path} ${JSON.stringify(m.body ?? null)}`.slice(0, 600);
+  function remember(key, body) {
+    snap[key] = body;
+    let text = JSON.stringify(snap);
+    while (text.length > SNAP_MAX_BYTES && Object.keys(snap).length > 1) {
+      delete snap[Object.keys(snap)[0]];
+      text = JSON.stringify(snap);
+    }
+    if (SNAP_KEY) store.set(SNAP_KEY, snap);
+  }
+  function forgetAll() {
+    try { Object.keys(localStorage).filter((k) => k.startsWith(STORE + 'snap:')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+  }
+
+  const stats = { delivered: 0, heldMax: 0, early: 0, readyIn: 0, sent: 0, opens: 0, closes: [], fromSnapshot: 0 };
   Object.defineProperty(window, '__kxWeb', { value: Object.freeze({ get stats() { return { ...stats,
     listeners: listeners.length, held: held.length, pageLoaded, ws: ws ? ws.readyState : -1 }; } }) });
 
@@ -80,6 +114,13 @@
     el.textContent = text;
   }
 
+  function openFromSnapshot() {
+    if (ready || fromSnapshot || !Object.keys(snap).length) return;
+    fromSnapshot = true;
+    banner('Starting your Kryex cloud machine…');
+    deliver(JSON.stringify({ type: 'host_event', event: 'backend-ready' }));   // the app opens; calls below answered from the copy
+  }
+
   function failPending(reason) {
     for (const id of pending.keys()) {
       deliver(JSON.stringify({ id, type: 'error', status: 503, error: reason }));
@@ -100,8 +141,18 @@
       if (typeof ev.data !== 'string') return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg && msg.type === 'host_event' && msg.event === 'backend-ready') ready = true;
-      if (msg && msg.id && (msg.type === 'response' || msg.type === 'error' || msg.type === 'stream_end')) pending.delete(msg.id);
+      if (msg && msg.type === 'host_event' && msg.event === 'backend-ready') {
+        ready = true;
+        if (fromSnapshot) { fromSnapshot = false; banner(''); }   // live now: every module reloads on this event
+      }
+      if (msg && msg.id && (msg.type === 'response' || msg.type === 'error' || msg.type === 'stream_end')) {
+        pending.delete(msg.id);
+        const key = snapAsked.get(msg.id);
+        if (key) {
+          snapAsked.delete(msg.id);
+          if (msg.type === 'response' && (msg.status ?? 200) === 200 && ev.data.length < SNAP_MAX_BYTES / 2) remember(key, msg.body);
+        }
+      }
       deliver(ev.data);
     };
     ws.onclose = (ev) => {
@@ -124,6 +175,7 @@
         // Identity lives with the web sign-in, not inside the cloud machine (sandboxd refuses these there):
         // signing out from anywhere in the app signs out of app.kryexlabs.com; signing in goes to /signin.
         if (msg.path === '/account/signout' || msg.path === '/account/sessions-signout') {
+          forgetAll();
           fetch('/api/signout', { method: 'POST', credentials: 'same-origin' })
             .finally(() => location.replace('/signin'));
           if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: true } }));
@@ -132,6 +184,15 @@
         if (/^\/account\/(signin|signin-browser|signup|oauth|verify-otp)$/.test(msg.path || '')) {
           location.href = `/signin?next=${encodeURIComponent(location.pathname)}`;
           return;
+        }
+        if (SNAP_PATHS.has(msg.path) && msg.id) {
+          const key = snapKey(msg);
+          if (fromSnapshot && !ready && Object.prototype.hasOwnProperty.call(snap, key)) {
+            stats.fromSnapshot++;
+            deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: snap[key] }));
+            return;                        // the live answer comes when the machine's ready event makes it reload
+          }
+          snapAsked.set(msg.id, key);
         }
         if (msg.id) pending.set(msg.id, true);
         if (ws && ws.readyState === WebSocket.OPEN) ws.send(json); else outbox.push(json);
@@ -200,6 +261,38 @@
       setNativeMenu: noop, onMenuAction: noop,
     },
   };
+
+  /* ── Chat: the sidebar's "No workspace" group is simply the person's chats ── */
+  if (MODE === 'chat') {
+    const rename = () => {
+      for (const el of document.querySelectorAll('.sess-group-name')) {
+        if (el.textContent.trim().toLowerCase() === 'no workspace') el.textContent = 'Chats';
+      }
+    };
+    document.addEventListener('DOMContentLoaded', () => {
+      const list = document.querySelector('.session-scroll');
+      if (list) new MutationObserver(rename).observe(list, { childList: true, subtree: true });
+      rename();
+    }, { once: true });
+  }
+
+  /* ── Sidebar head + session title ───────────────────────────────────────
+     The sidebar's own close button works the title bar's toggle (the app's single owner of that state). The title
+     shows only once the session has a real name: no "New session" placeholder over an empty conversation. */
+  document.addEventListener('click', (e) => {
+    if (e.target.closest?.('.kxw-side-toggle')) document.getElementById('toggle-sidebar')?.click();
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    const id = document.getElementById('session-id');
+    const name = id?.querySelector('.session-name');
+    if (!id || !name) return;
+    const sync = () => {
+      const t = name.textContent.trim();
+      id.toggleAttribute('data-kx-untitled', !t || /^new (session|chat)$/i.test(t));
+    };
+    new MutationObserver(sync).observe(name, { childList: true, characterData: true, subtree: true });
+    sync();
+  }, { once: true });
 
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [

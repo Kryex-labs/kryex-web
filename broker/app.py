@@ -278,6 +278,9 @@ async def app_page(request):
         raise web.HTTPFound(f"/signin?next={request.path}")
     prewarm(u["uid"])
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    # An opaque per-account tag (not the id or email) so web-host.js keeps its instant-start copy per account.
+    tag = hmac.new(signer.key, f"kx-account:{u['uid']}".encode(), hashlib.sha256).hexdigest()[:16]
+    html = html.replace("<head>", f'<head>\n<meta name="kx-account" content="{tag}">', 1)
     # The page's own CSP is in its <meta> (build_web.py); a header adds what a meta tag can't: no framing.
     resp = web.Response(text=html, content_type="text/html", headers={
         "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
