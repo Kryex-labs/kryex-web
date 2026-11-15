@@ -240,6 +240,19 @@ async def root(request):
     raise web.HTTPFound("/chat" if current_user(request) else "/signin")
 
 
+ROBOTS = ("User-agent: *\nAllow: /$\nAllow: /signin\nDisallow: /chat\nDisallow: /code\nDisallow: /api/\n"
+          "Disallow: /ws\nSitemap: https://www.kryexlabs.com/sitemap.xml\n")
+
+
+async def robots_txt(_):
+    """The sign-in page may be found (it says what Kryex Code is); the app and its API never are."""
+    return web.Response(text=ROBOTS, content_type="text/plain", headers={"Cache-Control": "public, max-age=3600"})
+
+
+async def favicon(_):
+    raise web.HTTPMovedPermanently("/assets/img/kryex-agent-mark.png")
+
+
 async def signin_page(request):
     if current_user(request):
         raise web.HTTPFound("/chat")
@@ -520,6 +533,8 @@ def build_app() -> web.Application:
     app.router.add_get("/health", healthz)          # Cloud Run reserves /healthz at its front end
     app.router.add_get("/", root)
     app.router.add_get("/signin", signin_page)
+    app.router.add_get("/robots.txt", robots_txt)
+    app.router.add_get("/favicon.ico", favicon)
     app.router.add_get("/chat", app_page)
     app.router.add_get("/code", app_page)
     app.router.add_get("/ws", ws_relay)

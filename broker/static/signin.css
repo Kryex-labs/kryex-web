@@ -28,3 +28,5 @@ input:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--t1); }
 .fine a { color: var(--t2); }
 .status { margin: 16px 0 0; font-size: 14px; color: var(--t2); }
 .status a { color: var(--t1); }
+.back { margin: 18px auto 0; font-size: 13px; color: var(--t3); text-align: center; }
+.back a { color: var(--t2); }
