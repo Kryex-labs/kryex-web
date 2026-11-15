@@ -50,7 +50,13 @@
     }
 
     const until = Date.now() + 10 * 60 * 1000;                 // a sign-in may take a while (email codes)
+    let closedAt = 0;
     while (Date.now() < until) {
+      // The sign-in window closed and nothing arrived: don't wait forever (a finished sign-in arrives within seconds).
+      if (w && w.closed) {
+        closedAt = closedAt || Date.now();
+        if (Date.now() - closedAt > 30000) { fail("The sign-in didn't come through. Please try again."); return; }
+      }
       let r, j;
       try {
         r = await fetch('/api/auth/collect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
