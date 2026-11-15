@@ -14,7 +14,7 @@
     return /^https?:\/\/[^\s"'<>]+$/.test(v) ? v.replace(/\/+$/, '') : 'https://auth.kryexlabs.com';
   })();
   const $ = (s) => document.querySelector(s);
-  const go = $('#go'), status = $('#status'), err = $('#err');
+  const buttons = [...document.querySelectorAll('[data-provider]')], status = $('#status'), err = $('#err');
   const next = (() => {
     const n = new URLSearchParams(location.search).get('next') || '/chat';
     return /^\/(chat|code)$/.test(n) ? n : '/chat';             // only our own pages (no open redirect)
@@ -24,12 +24,16 @@
   function say(text) { status.textContent = text; status.hidden = !text; }
   function fail(text) {
     err.textContent = text; err.hidden = !text;
-    if (text) { say(''); go.disabled = false; busy = false; }
+    if (text) { say(''); buttons.forEach((b) => { b.disabled = false; }); busy = false; }
   }
 
-  go.addEventListener('click', async () => {
+  // Every button runs the same sign-in; it only tells Kryex's sign-in page which way the person chose
+  // (provider: google | github | email; mode: signin | signup). The page may use the hint or show all choices.
+  buttons.forEach((btn) => btn.addEventListener('click', () => start(btn.dataset.provider, btn.dataset.mode || 'signin')));
+
+  async function start(provider, mode) {
     if (busy) return;
-    busy = true; go.disabled = true; fail('');
+    busy = true; buttons.forEach((b) => { b.disabled = true; }); fail('');
     // Open the window now, inside the click, so pop-up blockers allow it; point it at the sign-in page next.
     const w = window.open('about:blank', 'kryex-signin', 'popup,width=480,height=720');
     let init;
@@ -42,7 +46,9 @@
       fail("Couldn't reach Kryex sign-in. Check your connection and try again.");
       return;
     }
-    const url = `${KRYEX}/auth/login?state=${encodeURIComponent(init.state)}`;
+    const hint = new URLSearchParams({ state: init.state, ...(mode === 'signup' ? { mode: 'signup' } : {}),
+      ...(/^(google|github|email)$/.test(provider || '') ? { provider } : {}) });
+    const url = `${KRYEX}/auth/login?${hint}`;
     if (w && !w.closed) {
       w.location = url;
       say('Finish signing in in the Kryex window…');
@@ -73,5 +79,5 @@
       return;
     }
     fail('The sign-in timed out. Please try again.');
-  });
+  }
 })();

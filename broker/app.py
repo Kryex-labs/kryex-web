@@ -226,6 +226,13 @@ async def headers_mw(request: web.Request, handler):
         resp = await handler(request)
     except web.HTTPException as e:
         resp = e
+    if request.path.startswith("/artifact-kit/"):
+        # The Artifacts pane frames artifact-kit/shell.html (sandbox="allow-scripts": an opaque origin, no access to
+        # this site's cookies or pages). Framable by this site only; its own scripts load from a sandboxed (opaque)
+        # document, so they can't be same-origin-only. Static, public files: nothing personal is served here.
+        resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+        resp.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        resp.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
     for k, v in security_headers(PROD).items():
         resp.headers.setdefault(k, v)
     return resp
