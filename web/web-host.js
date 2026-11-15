@@ -15,8 +15,13 @@
 (() => {
   'use strict';
 
-  const MODE = location.pathname.startsWith('/code') ? 'code' : 'chat';
+  // Chat or Code. Switching between them happens IN this page (switchMode below), never by loading another one: a
+  // reload would cut every running answer off from the page that shows it.
+  let MODE = location.pathname.startsWith('/code') ? 'code' : 'chat';
   document.documentElement.dataset.kxMode = MODE;          // web.css: the Chat / Code switch and what each shows
+  // This page's own id: if its connection drops and comes back, the machine hands it whatever its running answers
+  // said meanwhile (sandbox/sandboxd.py), instead of dropping them.
+  const PAGE_ID = (() => { try { return crypto.randomUUID().replace(/-/g, ''); } catch { return String(Math.random()).slice(2) + Date.now(); } })();
   const DATA = '/data';
   const NO_WORKSPACE = `${DATA}/roaming/Kryex/kryex_local_session`;   // the backend's own default sandbox
   const REPOS = `${DATA}/workspace`;
@@ -181,7 +186,7 @@
   }
 
   function connect() {
-    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?mode=${MODE}`;
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?mode=${MODE}&page=${PAGE_ID}`;
     ws = new WebSocket(url);
     ws.onopen = () => {
       stats.opens++;
@@ -194,6 +199,7 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg && msg.type === 'kx_browser') { browserEvent(msg); return; }
+      if (msg && msg.type === 'kx_term') { termEvent(msg); return; }
       if (msg && msg.type === 'host_event' && msg.event === 'backend-ready') {
         ready = true;
         if (fromSnapshot) { fromSnapshot = false; banner(''); }   // live now: every module reloads on this event
@@ -272,7 +278,7 @@
      events -- forwarded to a real headless Chromium on the person's cloud machine (sandbox/kxbrowser.py, rpc
      /kxweb/browser/*). It stays a <webview> tag (browser.js's styles and selectors keep working; a custom element
      can't be named "webview"), shows that browser's live screen, and passes the person's clicks and typing to it. */
-  const BROWSER_ON = MODE === 'code';
+  const BROWSER_ON = true;
   const views = new Map();               // key -> element
   const viewsById = new Map();           // webContentsId -> element
   let nextViewId = 1;
@@ -431,6 +437,97 @@
   }
 
   /* ── window.kryex: what Electron's preload provides ─────────────────── */
+  /* ── Terminal: a shell on the cloud machine (sandbox/kxterm.py) ── */
+  const termData = [];
+  const termExit = [];
+  const trpc = (op, body) => (window.__rpc ? window.__rpc('POST', `/kxweb/term/${op}`, body || {})
+    : Promise.reject(new Error('The cloud machine isn’t connected yet.')));
+  function termEvent(m) {
+    const list = m.event === 'exit' ? termExit : termData;
+    const arg = m.event === 'exit' ? { termId: m.termId, exitCode: m.exitCode } : { termId: m.termId, data: m.data || '' };
+    for (const cb of list) { try { cb(arg); } catch (e) { console.error(e); } }
+  }
+
+  /* ── Attachments: files go up to the cloud machine (sandbox/kxfiles.py, /data/uploads) and are attached by path,
+     exactly like a file picked on the desktop, so Kryex reads PDFs, Word, spreadsheets and code the same way. Images
+     also ride along as data, as on the desktop. ── */
+  const UPLOAD_MAX = 50 * 1024 * 1024;
+  const IMAGE_MAX = 8 * 1024 * 1024;
+  const CHUNK = 3 * 1024 * 1024;
+  const urpc = (op, body) => window.__rpc('POST', `/kxweb/upload/${op}`, body);
+  function toB64(buf) {
+    const bytes = new Uint8Array(buf);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  async function uploadOne(f) {
+    if (f.size > UPLOAD_MAX) throw new Error('over 50 MB');
+    const b = await urpc('begin', { name: f.name, size: f.size });
+    if (b.status !== 200) throw new Error((b.body && b.body.error) || 'upload failed');
+    const { id } = b.body;
+    try {
+      for (let off = 0; off < f.size; off += CHUNK) {
+        const buf = await f.slice(off, off + CHUNK).arrayBuffer();
+        const r = await urpc('chunk', { id, offset: off, b64: toB64(buf) });
+        if (r.status !== 200) throw new Error((r.body && r.body.error) || 'upload failed');
+        if (f.size > CHUNK) banner(`Uploading ${f.name}… ${Math.min(100, Math.round(((off + buf.byteLength) / f.size) * 100))}%`);
+      }
+      const e = await urpc('end', { id });
+      if (e.status !== 200) throw new Error((e.body && e.body.error) || 'upload failed');
+      return e.body.path;
+    } catch (err) {
+      urpc('abort', { id }).catch(() => {});
+      throw err;
+    }
+  }
+  const dataUrlOf = (f) => new Promise((res) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result || '')); r.onerror = () => res(''); r.readAsDataURL(f);
+  });
+  async function filesToItems(files) {
+    const items = [];
+    for (const f of files.slice(0, 10)) {
+      const isImg = /^image\//.test(f.type);
+      if (isImg) {
+        items.push(f.size <= IMAGE_MAX
+          ? { kind: 'image', name: f.name, path: '', size: f.size, mime: f.type, dataUrl: await dataUrlOf(f) }
+          : { kind: 'image', name: f.name, error: 'too large (max 8MB)' });
+        continue;
+      }
+      banner(`Uploading ${f.name}…`);
+      try {
+        items.push({ kind: 'file', name: f.name, path: await uploadOne(f), size: f.size, mime: f.type });
+      } catch (e) {
+        items.push({ kind: 'file', name: f.name, error: e.message || 'upload failed' });
+      }
+    }
+    banner('');
+    return items;
+  }
+  function pickAndUpload() {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.addEventListener('change', async () => resolve(await filesToItems([...input.files])), { once: true });
+      input.addEventListener('cancel', () => resolve([]), { once: true });
+      input.click();
+    });
+  }
+  // Dropped files: the app's own handler only has a path on the desktop. Here they are uploaded first.
+  document.addEventListener('drop', async (e) => {
+    const wrap = e.target.closest?.('.composer-wrap');
+    const files = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+    if (!wrap || !files.length) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    wrap.classList.remove('att-dropping');
+    const items = await filesToItems(files);
+    const cv = window.__kryexActiveConv?.();
+    if (cv && items.length) window.__kryexAttachments?.add(cv, items);
+  }, true);
+
   const ok = (v) => Promise.resolve(v);
   const noop = () => {};
   let workspace = MODE === 'chat' ? NO_WORKSPACE : store.get('code-workspace', REPOS);
@@ -459,7 +556,7 @@
     },
     onboarding: { get: () => ok(onboarding), set: (patch) => ok(Object.assign(onboarding, patch || {})) },
     file: { listEditors: () => ok([]), openIn: () => ok(false), revealInExplorer: () => ok(false) },
-    attach: { pickFiles: () => ok([]), pickFolder: () => ok(null), readImage: () => ok(null), saveAs: () => ok(null) },
+    attach: { pickFiles: () => pickAndUpload(), pickFolder: () => ok(null), readImage: () => ok(null), saveAs: () => ok(null) },
     browser: {
       cdp: (id, method, params) => {
         const el = viewsById.get(id);
@@ -474,9 +571,14 @@
     artifact: { export: () => ok(null) },
     feedback: { capture: () => ok(null), logs: () => ok(''), sysinfo: () => ok({ host: 'web' }), openLogs: () => ok(false) },
     term: {
-      available: () => ok(false), cwd: () => ok(workspace), create: () => ok(null), write: noop, resize: noop,
-      kill: () => ok(true), list: () => ok([]), onData: noop, onExit: noop,
-      listShells: () => ok([]), getDefaultShell: () => ok(''), setDefaultShell: () => ok(true),
+      available: () => ok(true), cwd: () => ok(workspace),
+      create: (o) => trpc('create', o).then((r) => (r.status === 200 ? r.body : { error: (r.body && r.body.error) || 'The terminal didn’t start.' })),
+      write: (termId, data) => { trpc('write', { termId, data }).catch(() => {}); },
+      resize: (termId, cols, rows) => { trpc('resize', { termId, cols, rows }).catch(() => {}); },
+      kill: (termId) => trpc('kill', { termId }).then(() => true, () => true),
+      list: (convId) => trpc('list', { convId }).then((r) => (r.body && r.body.terms) || [], () => []),
+      onData: (cb) => { termData.push(cb); }, onExit: (cb) => { termExit.push(cb); },
+      listShells: () => ok([{ path: '/bin/bash', label: 'bash' }]), getDefaultShell: () => ok('/bin/bash'), setDefaultShell: () => ok(true),
     },
     notify: noop,
     update: {
@@ -494,7 +596,7 @@
   };
 
   /* ── Chat: the sidebar's "No workspace" group is simply the person's chats ── */
-  if (MODE === 'chat') {
+  {
     const rename = () => {
       for (const el of document.querySelectorAll('.sess-group-name')) {
         if (el.textContent.trim().toLowerCase() === 'no workspace') el.textContent = 'Chats';
@@ -547,7 +649,10 @@
      machine under /data/workspace/<owner>/<repo>. Git on the machine goes through Kryex Cloud's proxy (no GitHub token
      on the machine), so the agent can also clone a repo it is asked about mid-session. The title bar's repo chip
      switches repo at any time: a NEW session in that repo (an open conversation is never moved). */
-  if (MODE === 'code') {
+  let codeReady = false;
+  function initCode() {
+    if (codeReady) return;
+    codeReady = true;
     const repoOf = (p) => (p && String(p).startsWith(`${REPOS}/`)) ? String(p).slice(REPOS.length + 1).split('/').slice(0, 2).join('/') : '';
     const rpc = (path, body) => (window.__rpc ? window.__rpc('POST', path, body || {}) : Promise.reject(new Error('not ready')));
     const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -584,7 +689,7 @@
           headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event, detail: detail || {} }) }).catch(() => {});
       } catch { /* ignore */ }
     };
-    const toChat = () => { track('gh_back_to_chat'); location.href = '/chat'; };
+    const toChat = () => { track('gh_back_to_chat'); close(); window.__kxwSwitchMode('chat'); };
 
     let dlg = null;
     function close() { dlg?.remove(); dlg = null; }
@@ -783,7 +888,7 @@
     let asking = false;
     const dismissed = new Set();
     async function checkRequests() {
-      if (asking || dlg || document.hidden) return;
+      if (asking || dlg || document.hidden || MODE !== 'code') return;
       let list = [];
       try { list = ((await api('/api/github/grants')).grants || []).filter((g) => g.status === 'requested' && !dismissed.has(g.repo)); } catch { return; }
       const g = list[0];
@@ -803,21 +908,75 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRequests(); });
 
     window.__kxwOpenRepoPicker = openPicker;
+    window.__kxwCodeShown = () => { chip(); if (!shown && !dlg && ready && !fromSnapshot) openPicker(); };
+    window.__kxwCodeHidden = () => { if (!shown) close(); };
+    window.__kxwCodeRepo = () => shown;
     // First thing in the Code tab: no repo yet -> connect GitHub / pick one (once the real machine is ready).
     window.addEventListener('kryex:backend-ready', () => {
       chip();
-      if (!shown && !fromSnapshot) setTimeout(() => { if (!shown && !dlg) openPicker(); }, 400);
+      if (!shown && !fromSnapshot && MODE === 'code') setTimeout(() => { if (!shown && !dlg && MODE === 'code') openPicker(); }, 400);
     });
-    document.addEventListener('DOMContentLoaded', chip, { once: true });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', chip, { once: true });
+    else chip();
   }
+  if (MODE === 'code') initCode();
+
+  /* ── Chat <-> Code without leaving the page ─────────────────────────────
+     The tabs used to be links to /chat and /code: every switch reloaded the app, and an answer still being written
+     lost the page showing it (the machine carried on; the new page then said "still busy with another run"). Now a
+     switch keeps the page: a running session keeps running and streaming, you open a fresh (or your last) session of
+     the other kind, and each tab's sidebar shows only its own sessions. */
+  const lastConv = { chat: store.get('last-chat', ''), code: store.get('last-code', '') };
+  window.addEventListener('kryex:conv-activated', () => {
+    const cv = window.__kryexActiveConv?.();
+    if (!cv || !cv.convId || !cv.repoRoot) return;            // only a session that has really started
+    const kind = String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS ? 'code' : 'chat';
+    if (kind === MODE) { lastConv[kind] = cv.convId; store.set(`last-${kind}`, cv.convId); }
+  });
+  async function switchMode(to, push) {
+    if (to !== 'chat' && to !== 'code') return;
+    if (to === MODE) return;
+    // Remember the session open in the tab being left (running, or with anything sent), to come back to it.
+    const cur = window.__kryexActiveConv?.();
+    if (cur && cur.convId && (cur.running || cur.repoRoot || (cur.messages && cur.messages.length))) {
+      lastConv[MODE] = cur.convId;
+      store.set(`last-${MODE}`, cur.convId);
+    }
+    MODE = to;
+    document.documentElement.dataset.kxMode = to;
+    if (push) history.pushState({ kxMode: to }, '', `/${to}`);
+    document.title = 'Kryex Code';
+    // A fresh, unsent session first, so the switch below never moves a session that is running or has history.
+    window.__kryexNewSession?.();
+    const wsPath = to === "chat" ? NO_WORKSPACE : store.get("code-workspace", REPOS);
+    try { await window.__kryexSwitchWorkspace?.(wsPath); } catch { /* the list reload below still runs */ }
+    try { await window.__kryexReloadSessions?.(); } catch { /* ignore */ }
+    try { window.__kryexRenderHomeDashboard?.(); } catch { /* ignore */ }
+    // Back to the session you left in this tab (its row may take a moment to appear after the list reloads).
+    for (let i = 0; i < 10 && lastConv[to]; i++) {
+      const back = document.querySelector(`.sess-item-main[data-conv-id="${CSS.escape(lastConv[to])}"]`);
+      if (back) { back.click(); break; }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    if (to === 'code') { initCode(); window.__kxwCodeShown?.(); } else { window.__kxwCodeHidden?.(); }
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest?.('.kxw-tabs a[data-mode]');
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;    // a new tab still works
+    e.preventDefault();
+    switchMode(a.dataset.mode, true);
+  }, true);
+  window.addEventListener('popstate', () => switchMode(location.pathname.startsWith('/code') ? 'code' : 'chat', false));
+  window.__kxwSwitchMode = (to) => switchMode(to, true);
 
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [
-    ...(MODE === 'code' ? [] : [['#toggle-browser', 'The built-in browser is in the Code tab.']]),
-    ['#mic-btn', 'Voice input is in Kryex Code desktop.'],
+    ['#toggle-browser', 'The built-in browser is in the Code tab.', () => MODE !== 'code'],
+    ['#mic-btn', 'Voice input is in Kryex Code desktop.', () => true],
   ];
   document.addEventListener('click', (e) => {
-    for (const [sel, text] of DESKTOP_ONLY) {
+    for (const [sel, text, when] of DESKTOP_ONLY) {
+      if (!when()) continue;
       const hit = e.target.closest?.(sel);
       if (hit) { e.preventDefault(); e.stopImmediatePropagation(); banner(text); setTimeout(() => banner(''), 2600); return; }
     }

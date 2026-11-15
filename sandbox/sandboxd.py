@@ -36,6 +36,9 @@ from websockets.http11 import Request, Response
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kxgit  # noqa: E402  GitHub through Kryex Cloud's git proxy (no token on this machine)
 import kxbrowser  # noqa: E402  the Code tab's browser: headless Chromium on this machine
+import kxfiles  # noqa: E402  attachments the browser uploads (/data/uploads)
+import kxterm  # noqa: E402  the Code tab's terminal: a shell on this machine
+import re as _re  # noqa: E402
 
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 DATA_KEY = os.environ.get("SANDBOX_DATA_KEY", "")
@@ -48,6 +51,12 @@ MAX_LINE = 64 * 1024 * 1024           # one backend output line (a whole session
 # else is host-side). Notably a client can never send `type: "local_key"` and swap the backend's data key.
 ALLOWED_COMMANDS = {"rpc"}
 MAX_CLIENTS = 8
+# A page whose connection dropped (network blip, broker restart) and comes back within ORPHAN_S, saying the same page
+# id, gets the SAME client number back and everything that came for it meanwhile: a running answer keeps streaming
+# into that page instead of being dropped. Bounded per page.
+ORPHAN_S = 180
+ORPHAN_MAX_BYTES = 32 * 1024 * 1024
+PAGE_ID = _re.compile(r"^[A-Za-z0-9_-]{8,40}$")
 # The backend's own sign-in / sign-out / account-switch actions. Refused here: the broker signs the cloud machine in
 # as its owner, and a session inside must not be able to sign it out or into someone else.
 IDENTITY_PATHS = {f"/account/{a}" for a in ("signin", "signup", "verify-otp", "resend", "oauth", "signin-browser",
@@ -101,6 +110,8 @@ class Backend:
         # Every open connection to this machine (browser tabs, web + desktop at once). Requests are tagged with their
         # connection's number on the way in, so each answer goes back only to the tab that asked.
         self.clients: dict[int, Client] = {}
+        self.pages: dict[int, str] = {}                   # client number -> the page id it said it was
+        self.orphans: dict[int, dict] = {}                # client number -> {page, at, buf, bytes} after a drop
         self.next_no = 0
         self.last_activity = time.time()
         self.restarting = False
@@ -191,9 +202,14 @@ class Backend:
             if isinstance(rid, str) and rid.startswith("c") and ":" in rid:
                 no, _, orig = rid[1:].partition(":")
                 c = self.clients.get(int(no)) if no.isdigit() else None
-                if c is None:
-                    continue                               # that tab is gone: nobody to answer
                 obj["id"] = orig
+                if c is None:
+                    o = self.orphans.get(int(no)) if no.isdigit() else None
+                    if o is not None and o["bytes"] < ORPHAN_MAX_BYTES:
+                        text = json.dumps(obj)
+                        o["buf"].append(text)              # kept for that page, if it comes back soon
+                        o["bytes"] += len(text)
+                    continue                               # that tab is gone: nobody to answer
                 c.push(json.dumps(obj))
             else:
                 for c in list(self.clients.values()):      # machine-wide events (ready, status) go to every tab
@@ -297,13 +313,30 @@ async def handler(conn: ServerConnection):
     if len(backend.clients) >= MAX_CLIENTS:
         await conn.close(4429, "Too many open Kryex tabs on this machine. Close one and reload.")
         return
-    backend.next_no += 1
-    no = backend.next_no
+    page = conn.request.headers.get("X-Kryex-Page") or ""
+    page = page if PAGE_ID.match(page) else ""
+    now = time.time()
+    for n, o in list(backend.orphans.items()):
+        if now - o["at"] > ORPHAN_S:
+            backend.orphans.pop(n, None)
+    back = next((n for n, o in backend.orphans.items() if page and o["page"] == page), None)
+    if back is not None:
+        no = back
+        kept = backend.orphans.pop(no)["buf"]
+    else:
+        backend.next_no += 1
+        no = backend.next_no
+        kept = []
     client = Client(conn)
     backend.clients[no] = client
-    log(f"client {no} attached ({len(backend.clients)} open)")
+    if page:
+        backend.pages[no] = page
+    log(f"client {no} {'re' if back is not None else ''}attached ({len(backend.clients)} open"
+        f"{f', {len(kept)} kept frames' if kept else ''})")
     if backend.ready:
         client.push(json.dumps({"type": "host_event", "event": "backend-ready"}))
+    for text in kept:
+        client.push(text)
     try:
         async for msg in conn:
             backend.last_activity = time.time()
@@ -330,7 +363,10 @@ async def handler(conn: ServerConnection):
     except ConnectionClosed:
         pass                                               # replaced, reloaded, or the network dropped: normal
     finally:
-        backend.clients.pop(no, None)
+        if backend.clients.get(no) is client:
+            backend.clients.pop(no, None)
+            if backend.pages.get(no):
+                backend.orphans[no] = {"page": backend.pages[no], "at": time.time(), "buf": [], "bytes": 0}
         client.stop()
         backend.last_activity = time.time()
         log(f"client {no} detached ({len(backend.clients)} open)")
@@ -355,6 +391,10 @@ async def kxweb(client: "Client", obj: dict):
             status, out = await kxbrowser.handle(browser, path, body)
         elif path == "/kxweb/github/clone" and isinstance(body, dict):
             status, out = await kxgit.clone(str(body.get("full_name") or ""))
+        elif path.startswith("/kxweb/upload/") and isinstance(body, dict):
+            status, out = await asyncio.to_thread(kxfiles.handle, path, body)
+        elif path.startswith("/kxweb/term/") and isinstance(body, dict):
+            status, out = await terminals.handle(path, body)
         else:
             status, out = 404, {"error": "unknown"}
     except Exception as e:
@@ -371,6 +411,15 @@ def _browser_push(event: dict):
 
 
 browser = kxbrowser.Browser(_browser_push)
+
+
+def _term_push(event: dict):
+    """Terminal output goes to every open tab of this person; a busy terminal keeps the machine awake."""
+    backend.last_activity = time.time()
+    _browser_push(event)
+
+
+terminals = kxterm.Terminals(_term_push, lambda: backend.env())
 
 IDLE_EXIT_S = int(os.environ.get("IDLE_EXIT_S", "0") or 0)
 

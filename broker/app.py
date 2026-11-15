@@ -575,7 +575,8 @@ async def ws_relay(request: web.Request):
             return ws
         presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
         try:
-            await relay(ws, endpoint)
+            page = request.query.get("page", "")
+            await relay(ws, endpoint, page if re.fullmatch(r"[A-Za-z0-9_-]{8,40}", page) else "")
         finally:
             presence.cancel()
     finally:
@@ -586,10 +587,14 @@ async def ws_relay(request: web.Request):
     return ws
 
 
-async def relay(ws: web.WebSocketResponse, endpoint):
-    """Frames both ways between the browser and the machine, until either side closes."""
+async def relay(ws: web.WebSocketResponse, endpoint, page: str = ""):
+    """Frames both ways between the browser and the machine, until either side closes. `page`: the page's own id, so
+    a page that reconnects gets its running answers back (sandbox/sandboxd.py orphans)."""
+    headers = {"Authorization": f"Bearer {endpoint.token}"}
+    if page:
+        headers["X-Kryex-Page"] = page
     async with aiohttp.ClientSession() as s:
-        async with s.ws_connect(f"{endpoint.ws_url}/ws", headers={"Authorization": f"Bearer {endpoint.token}"},
+        async with s.ws_connect(f"{endpoint.ws_url}/ws", headers=headers,
                                 max_msg_size=64 * 1024 * 1024, heartbeat=25) as up:
             async def browser_to_machine():
                 burst = 0.0

@@ -76,18 +76,20 @@ html[data-kx-mode="code"] .kxw-tabs a[data-mode="code"] {
    language list (only English ships on the web) need the desktop app: hidden here rather than shown dead. */
 #app-menu-btn,
 #ws-badge,
-#toggle-terminal,
 #mic-btn,
 #menu-check-updates,
 #menu-language,
-#att-btn,                                           /* Attach: a desktop file dialog (no uploads on the web yet) */
 .composer-bar > .btn.btn-icon:first-child,
 .home-sec:has(> .home-nudge) { display: none !important; }   /* "No workspace selected. Pick a workspace" */
 
 /* Chat is a conversation: no project tools. They are all in Code. */
+html[data-kx-mode="chat"] #toggle-terminal,
 html[data-kx-mode="chat"] #toggle-browser,
 html[data-kx-mode="chat"] #toggle-files,
 html[data-kx-mode="chat"] #toggle-changes { display: none !important; }
+
+/* Attach on the web: files and photos upload to the cloud machine; folders come from GitHub in the Code tab. */
+#att-menu .pop-item[data-act="folder"] { display: none !important; }
 
 /* ── Code tab: the repo chip and the GitHub dialog (web-host.js "Code tab: GitHub first") ─────────── */
 .kxw-repo {
