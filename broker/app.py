@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+import weakref
 from pathlib import Path
 
 import aiohttp
@@ -126,7 +127,10 @@ def desktop_user(request: web.Request) -> dict | None:
 
 def who(request: web.Request) -> dict | None:
     """The signed-in person: the browser's session cookie, or the desktop app's pass (never both mixed)."""
-    return desktop_user(request) if request.headers.get("Authorization", "").startswith("Bearer kxd1.") else current_user(request)
+    if request.headers.get("Authorization", "").startswith("Bearer kxd1."):
+        # A pass and a session cookie in one request: refused (a desktop never has the browser's cookie).
+        return None if request.cookies.get(SESSION_COOKIE) else desktop_user(request)
+    return current_user(request)
 
 
 def same_origin(request: web.Request) -> bool:
@@ -407,16 +411,40 @@ async def api_me(request):
 # Which repos a cloud machine may use is decided HERE, in the signed-in browser, never from inside the machine (it runs
 # untrusted code). The broker signs each call to Kryex Cloud for this person and their machine with WEB_CLIENT_KEY,
 # which no machine holds: /api/github/repos lists their repos; /api/github/grants reads / changes this machine's list.
+def broker_headers(uid: str, device_id: str, method: str, path: str, body: bytes = b"") -> dict:
+    """Signs a call to Kryex Cloud for this person and their machine (WEB_CLIENT_KEY: no machine holds it)."""
+    ts = int(time.time())
+    mac = hmac.new(WEB_CLIENT_KEY.encode(), (f"kryex-web-broker:{uid}:{device_id}:{ts}:{method}:{path}:"
+                                              f"{hashlib.sha256(body).hexdigest()}").encode(), hashlib.sha256).hexdigest()
+    return {"X-Kryex-Broker": f"{uid}:{device_id}:{ts}:{mac}"}
+
+
+async def cloud_signed(uid: str, method: str, path: str, body: bytes = b"", timeout: float = 15) -> tuple[int, dict]:
+    """A broker-signed call to Kryex Cloud that never starts the person's machine."""
+    dev = await machines.device_id(uid)
+    headers = broker_headers(uid, dev, method, path, body)
+    if body:
+        headers["Content-Type"] = "application/json"
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+            async with s.request(method, f"{KRYEX_CLOUD_URL}{path}", data=body or None, headers=headers) as r:
+                try:
+                    j = await r.json(content_type=None)
+                except Exception:
+                    j = {}
+                return r.status, (j if isinstance(j, dict) else {})
+    except Exception as e:
+        log.warning("cloud call %s failed: %s", path, e)
+        return 0, {}
+
+
 async def _cloud_github(u: dict, method: str, path: str, body: bytes = b"") -> web.Response:
     try:
         endpoint = await machines.ensure(u["uid"], lambda dev: web_credential(u["uid"], dev))
     except Exception as e:
         log.warning("github: machine unavailable for %s: %s", u["uid"][:8], e)
         return json_error(503, "Your Kryex cloud machine is starting. Try again in a moment.")
-    ts = int(time.time())
-    mac = hmac.new(WEB_CLIENT_KEY.encode(), (f"kryex-web-broker:{u['uid']}:{endpoint.device_id}:{ts}:{method}:{path}:"
-                                              f"{hashlib.sha256(body).hexdigest()}").encode(), hashlib.sha256).hexdigest()
-    headers = {"X-Kryex-Broker": f"{u['uid']}:{endpoint.device_id}:{ts}:{mac}"}
+    headers = broker_headers(u["uid"], endpoint.device_id, method, path, body)
     if body:
         headers["Content-Type"] = "application/json"
     try:
@@ -471,6 +499,69 @@ async def api_events(request):
     return web.json_response({"ok": True})
 
 
+# ── Allowed computers: which Kryex Code desktops may open this person's cloud machine (kryex-cloud web_desktop) ──
+desktop_sockets: dict = {}                      # (uid, device) -> {ws: its relay task} on this broker
+DROPPED = "This computer is no longer allowed to open your Kryex cloud machine."
+dropped_ws = weakref.WeakSet()                  # connections being dropped (Remove / revoked)
+
+
+_closing: set = set()
+
+
+def drop_desktop(ws, task=None) -> None:
+    """Close a desktop connection with 4403, in a task of its own (never cancelled with the handler's helpers). The
+    relay sees the close and ends; the handler then leaves the close to this task instead of closing it again."""
+    if ws in dropped_ws or ws.closed:
+        return
+    dropped_ws.add(ws)
+    t = asyncio.create_task(ws.close(code=4403, message=DROPPED.encode()))
+    _closing.add(t)
+    t.add_done_callback(_closing.discard)
+
+
+async def api_desktop_computers(request):
+    u = current_user(request)                     # the browser's own session only: a desktop pass can't pair itself
+    if not u:
+        return json_error(401, "Signed out.")
+    if (r := limited(f"user:{u['uid']}:pairs", 60, 60)) is not None:
+        return r
+    if request.method == "GET":
+        st, j = await cloud_signed(u["uid"], "GET", "/web/desktop/b/pairs")
+        return web.json_response(j if st == 200 else {"computers": []}, status=200 if st == 200 else 502)
+    if not same_origin(request):
+        return json_error(403, "Forbidden.")
+    body = await read_json(request)
+    if body is None or not isinstance(body.get("device_id"), str):
+        return json_error(400, "Bad request.")
+    raw = json.dumps({"device_id": body["device_id"], "allowed": body.get("allowed") is True}).encode()
+    st, j = await cloud_signed(u["uid"], "POST", "/web/desktop/b/pairs", raw)
+    if st != 200:
+        return json_error(st if st in (400, 404) else 502, (j.get("detail") if isinstance(j.get("detail"), str) else "")
+                          or "Couldn't change that computer. Try again.")
+    if body.get("allowed") is not True:                # removed: drop its open connections here at once
+        for ws, task in list(desktop_sockets.get((u["uid"], body["device_id"]), {}).items()):
+            drop_desktop(ws, task)
+    return web.json_response({"ok": True})
+
+
+async def desktop_allowed(u: dict, event: str, ip: str = "") -> bool:
+    st, j = await cloud_signed(u["uid"], "POST", "/web/desktop/b/check",
+                               json.dumps({"device_id": u.get("device", ""), "event": event, "ip": ip}).encode())
+    return st == 200 and j.get("allowed") is True
+
+
+async def watch_desktop(ws, u: dict, task):
+    """An open desktop connection is re-checked every DESKTOP_RECHECK_S: removed or revoked -> dropped."""
+    while not ws.closed:
+        await asyncio.sleep(DESKTOP_RECHECK_S)
+        if not ws.closed and not await desktop_allowed(u, "check"):
+            drop_desktop(ws, task)
+            return
+
+
+DESKTOP_RECHECK_S = 20
+
+
 async def api_machine_wake(request):
     """The desktop opens a cloud session: start the person's machine now (the WebSocket follows)."""
     u = who(request)
@@ -480,6 +571,8 @@ async def api_machine_wake(request):
         return json_error(403, "Forbidden.")
     if (r := limited(f"user:{u['uid']}:wake", 20, 60)) is not None:
         return r
+    if u.get("via") == "desktop" and not await desktop_allowed(u, "check"):
+        return json_error(403, "This computer isn't allowed to open your Kryex cloud machine.")
     prewarm(u["uid"])
     return web.json_response({"ok": True})
 
@@ -609,6 +702,11 @@ async def ws_relay(request: web.Request):
     if open_ws.get(uid, 0) >= WS_PER_USER:
         await ws.close(code=4429, message=b"Too many open Kryex tabs. Close one and reload.")
         return ws
+    # A desktop must be one the person allowed from their browser (checked now, audited, and every 20 s after).
+    if u.get("via") == "desktop" and not await desktop_allowed(u, "connect", client_ip(request)):
+        await ws.close(code=4403, message=b"This computer isn't allowed to open your Kryex cloud machine. "
+                                          b"Allow it in app.kryexlabs.com, Settings, Allowed computers.")
+        return ws
     open_ws[uid] = open_ws.get(uid, 0) + 1
     try:
         try:
@@ -622,15 +720,26 @@ async def ws_relay(request: web.Request):
             log.warning("machine unavailable for %s: %s", uid[:8], e)
             await ws.close(code=1013, message=b"starting")
             return ws
-        presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
+        desktop = u.get("via") == "desktop"
+        relay_task = asyncio.create_task(relay(ws, endpoint, page_proto[len("kx-page."):] if page_proto else ""))
+        if desktop:
+            key = (uid, u.get("device", ""))
+            desktop_sockets.setdefault(key, {})[ws] = relay_task
+            # Free models on the cloud machine stay tied to the person's BROWSER: a desktop never reports presence.
+            presence = asyncio.create_task(watch_desktop(ws, u, relay_task))
+        else:
+            presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
         try:
-            await relay(ws, endpoint, page_proto[len("kx-page."):] if page_proto else "")
+            await relay_task
         finally:
             presence.cancel()
+            if desktop:
+                desktop_sockets.get((uid, u.get("device", "")), {}).pop(ws, None)
+
     finally:
         open_ws[uid] = max(0, open_ws.get(uid, 1) - 1)
         last_tab[uid] = time.time()
-        if not ws.closed:
+        if not ws.closed and ws not in dropped_ws:      # a dropped desktop is being closed with 4403 already
             await ws.close()
     return ws
 
@@ -689,6 +798,8 @@ def build_app() -> web.Application:
     app.router.add_post("/api/events", api_events)
     app.router.add_get("/api/machine", api_machine)
     app.router.add_post("/api/machine/wake", api_machine_wake)
+    app.router.add_get("/api/desktop/computers", api_desktop_computers)
+    app.router.add_post("/api/desktop/computers", api_desktop_computers)
     app.router.add_get("/api/github/repos", api_github_repos)
     app.router.add_get("/api/github/grants", api_github_grants)
     app.router.add_post("/api/github/grants", api_github_grants)

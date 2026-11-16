@@ -151,6 +151,10 @@ class GKEProvider:
                                           "&fieldSelector=status.phase%3DRunning")
         return len(j.get("items") or []) if st == 200 else 0
 
+    async def device_id(self, user_id: str) -> str:
+        """The person's machine's device id (its secret), without starting the machine."""
+        return (await self._secrets(machine_name(user_id)))["device_id"]
+
     async def ensure(self, user_id: str, app_version_for, may_upgrade=None) -> Endpoint:
         """The person's machine, started if needed. may_upgrade(endpoint) -> bool: asked when the running machine is on
         an older image than this release; True replaces it now (its disk, /data, stays). Without it, a machine keeps

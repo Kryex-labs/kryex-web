@@ -1218,6 +1218,93 @@
     else moveSearch();
   }
 
+
+  /* ── Allowed computers: which Kryex Code desktops may open this cloud machine ──────────────────────────
+     Default: none. A desktop that tries shows up here as "asking"; only this browser can allow it, and Remove closes
+     its open connection at once (broker /api/desktop/computers -> kryex-cloud web_desktop). Opened from the account
+     menu, and from the link in the "a computer opened your cloud machine" email (#allowed-computers). */
+  {
+    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const when = (iso) => { try { return iso ? new Date(iso).toLocaleString() : ''; } catch { return ''; } };
+    let box = null;
+    const closeBox = () => { box?.remove(); box = null; };
+    async function load() {
+      const r = await fetch('/api/desktop/computers', { credentials: 'same-origin' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Couldn’t load your computers.');
+      return j.computers || [];
+    }
+    async function setAllowed(device_id, allowed) {
+      const r = await fetch('/api/desktop/computers', { method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ device_id, allowed }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Couldn’t change that computer.');
+    }
+    async function render() {
+      if (!box) return;
+      const list = box.querySelector('.kxw-pc-list');
+      list.innerHTML = '<div class="kxw-gh-load" aria-hidden="true"></div>';
+      let items;
+      try { items = await load(); } catch (e) { list.innerHTML = `<p class="kxw-pc-none">${esc(e.message)}</p>`; return; }
+      if (!items.length) {
+        list.innerHTML = '<p class="kxw-pc-none">No computers yet. When you open a cloud session from Kryex Code on a computer, it asks here first.</p>';
+        return;
+      }
+      list.innerHTML = items.map((c) => {
+        const asking = c.status !== 'allowed';
+        const name = c.name || 'A computer';
+        const meta = [c.platform, c.last_ip && `last from ${c.last_ip}`,
+          asking ? `asked ${when(c.requested_at)}` : (c.last_used_at ? `last used ${when(c.last_used_at)}` : `allowed ${when(c.allowed_at)}`)]
+          .filter(Boolean).join(' · ');
+        return `<div class="kxw-pc-row${asking ? ' asking' : ''}"><div class="kxw-pc-info"><b>${esc(name)}</b>`
+          + `<span>${esc(meta)}</span>${asking ? '<em>Asking to open your cloud machine</em>' : ''}</div>`
+          + (asking ? `<button type="button" class="btn btn-primary" data-allow="${esc(c.device_id)}">Allow</button>` : '')
+          + `<button type="button" class="btn btn-outline" data-remove="${esc(c.device_id)}">${asking ? 'Deny' : 'Remove'}</button></div>`;
+      }).join('');
+      list.querySelectorAll('[data-allow]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try { await setAllowed(b.dataset.allow, true); } catch (e) { banner(e.message); setTimeout(() => banner(''), 3000); }
+        render();
+      }));
+      list.querySelectorAll('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try { await setAllowed(b.dataset.remove, false); } catch (e) { banner(e.message); setTimeout(() => banner(''), 3000); }
+        render();
+      }));
+    }
+    function openComputers() {
+      closeBox();
+      box = document.createElement('div');
+      box.className = 'kxw-gh-backdrop';
+      box.innerHTML = '<div class="kxw-gh kxw-pc" role="dialog" aria-modal="true" aria-labelledby="kxw-pc-title">'
+        + '<div class="kxw-gh-head"><svg class="ico" aria-hidden="true"><use href="#i-monitor"/></svg><div>'
+        + '<h2 id="kxw-pc-title">Allowed computers</h2><p>Computers running Kryex Code that may open your cloud machine and its '
+        + 'sessions. Only allow your own. Removing one disconnects it at once.</p></div>'
+        + '<button type="button" class="btn btn-icon kxw-gh-x" aria-label="Close">×</button></div>'
+        + '<div class="kxw-pc-list"></div></div>';
+      document.body.appendChild(box);
+      box.querySelector('.kxw-gh-x').addEventListener('click', closeBox);
+      box.addEventListener('mousedown', (e) => { if (e.target === box) closeBox(); });
+      render();
+    }
+    document.addEventListener('keydown', (e) => { if (box && e.key === 'Escape') closeBox(); });
+    window.__kxwOpenComputers = openComputers;
+    const addMenuItem = () => {
+      const lang = document.getElementById('menu-language');
+      if (!lang || document.getElementById('menu-computers')) return;
+      const b = document.createElement('button');
+      b.className = 'pop-item'; b.id = 'menu-computers'; b.type = 'button';
+      b.innerHTML = '<svg class="ico ico-sm"><use href="#i-monitor"/></svg> <span>Allowed computers</span>';
+      b.addEventListener('click', () => { document.getElementById('account-menu')?.classList.remove('open'); openComputers(); });
+      lang.parentElement.insertBefore(b, lang);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addMenuItem, { once: true });
+    else addMenuItem();
+    const fromLink = () => { if (location.hash === '#allowed-computers') { history.replaceState(history.state, '', location.pathname); openComputers(); } };
+    window.addEventListener('load', () => setTimeout(fromLink, 300), { once: true });
+    window.addEventListener('hashchange', fromLink);
+  }
+
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [
     ['#toggle-browser', 'The built-in browser is in the Code tab.', () => MODE !== 'code'],

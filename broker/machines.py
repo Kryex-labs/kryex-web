@@ -82,6 +82,16 @@ class DockerProvider:
         env = {**os.environ, "MSYS_NO_PATHCONV": "1"}
         return await asyncio.to_thread(subprocess.run, ["docker", *args], capture_output=True, text=True, env=env)
 
+    async def device_id(self, user_id: str) -> str:
+        """The person's machine's device id, without starting it."""
+        name = machine_name(user_id)
+        async with self.lock:
+            st = self._state()
+            if name not in st:
+                st[name] = {**new_secrets(), "port": self._free_port()}
+                self._save(st)
+            return st[name]["device_id"]
+
     async def ensure(self, user_id: str, app_version_for, may_upgrade=None) -> Endpoint:
         """Start (or find) the person's machine. app_version_for(device_id) gives the web client credential."""
         name = machine_name(user_id)

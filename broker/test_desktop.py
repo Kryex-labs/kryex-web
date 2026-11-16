@@ -6,6 +6,9 @@
   DT2 refused: a wrong signature, an expired pass, a tampered payload, a non-uuid user, junk, the key unset or short
   DT3 refused when the request carries a browser Origin (a web page must never use a desktop pass)
   DT4 who(): a pass is used only when the request carries one; otherwise the cookie as before (never mixed)
+  DT6 a pass together with a session cookie -> nobody (refused)
+  DT7 desktop /ws: not allowed -> closed 4403; allowed -> open, and NEVER reports browser presence; removed (re-check
+      says no) -> closed; the browser's Remove drops it at once; a pass can't change Allowed computers
   DT5 routes: /api/machine/wake needs the pass or the cookie (+ same origin); /ws without the pass and without the
       same origin -> 403; /api/github/grants POST with a pass needs no Origin, with a cookie still does
 """
@@ -68,6 +71,8 @@ A.current_user = real_cookie
 async def routes():
     calls = []
     A.prewarm = lambda uid: calls.append(uid)
+    async def ok_allowed(u, event, ip=""): return True
+    A.desktop_allowed = ok_allowed
     async def fake_cloud(u, method, path, body=b""):
         from aiohttp import web
         return web.json_response({"ok": True, "via": u.get("via", "cookie")})
@@ -91,5 +96,61 @@ async def routes():
     await c.close()
 
 asyncio.run(routes())
+
+r6 = make_mocked_request("GET", "/api/machine", headers={"Authorization": "Bearer " + good, "Cookie": f"{A.SESSION_COOKIE}=x"})
+check("DT6 a pass and a session cookie together -> refused", A.who(r6) is None)
+
+
+async def ws_flow():
+    from aiohttp import WSMsgType
+    allowed = {"v": False}
+    events, presence = [], []
+    async def fake_allowed(u, event, ip=""):
+        events.append(event); return allowed["v"]
+    A.desktop_allowed = fake_allowed
+    A.DESKTOP_RECHECK_S = 0.3
+    class FakeMachines:
+        async def ensure(self, uid, f, may_upgrade=None):
+            return A.Endpoint(ws_url="ws://x", token="t", device_id="mdev") if hasattr(A, "Endpoint") else type("E", (), {"ws_url": "ws://x", "token": "t", "device_id": "mdev"})()
+        async def device_id(self, uid): return "mdev"
+    A.machines = FakeMachines()
+    A.DEV_SKIP_SIGNIN_TO_MACHINE = True
+    async def fake_relay(ws, endpoint, page=""):
+        async for m in ws:
+            pass
+    A.relay = fake_relay
+    async def fake_presence(*a):
+        presence.append(a)
+    A.keep_presence = fake_presence
+    c = TestClient(TestServer(A.build_app()))
+    await c.start_server()
+    hdr = {"Authorization": "Bearer " + good}
+    w1 = await c.ws_connect("/ws", headers=hdr)
+    m1 = await w1.receive(timeout=5)
+    check("DT7a not allowed -> closed 4403", m1.type in (WSMsgType.CLOSE, WSMsgType.CLOSED) and w1.close_code == 4403, (m1.type, w1.close_code))
+    allowed["v"] = True
+    w2 = await c.ws_connect("/ws", headers=hdr)
+    await asyncio.sleep(0.8)
+    open_ok = not w2.closed
+    check("DT7b allowed -> open; connect checked; no browser presence", open_ok and "connect" in events and not presence, (open_ok, events, presence))
+    allowed["v"] = False
+    m2 = await w2.receive(timeout=5)
+    check("DT7c removed (re-check says no) -> closed 4403", w2.close_code == 4403, (m2.type, w2.close_code))
+    # the browser's Remove drops it at once
+    allowed["v"] = True; A.DESKTOP_RECHECK_S = 60
+    w3 = await c.ws_connect("/ws", headers=hdr)
+    await asyncio.sleep(0.3)
+    async def fake_cloud_signed(uid, method, path, body=b"", timeout=15): return 200, {"ok": True}
+    A.cloud_signed = fake_cloud_signed
+    A.current_user = lambda r: {"uid": UID, "email": "x@y"}
+    rr = await c.post("/api/desktop/computers", json={"device_id": "dev-1", "allowed": False}, headers={"Origin": A.PUBLIC_ORIGIN})
+    m3 = await w3.receive(timeout=5)
+    check("DT7d the browser's Remove drops the open connection at once", rr.status == 200 and w3.close_code == 4403, (rr.status, w3.close_code))
+    A.current_user = real_cookie
+    rp = await c.post("/api/desktop/computers", json={"device_id": "dev-1", "allowed": True}, headers=hdr)
+    check("DT7e a pass can't change Allowed computers", rp.status == 401, rp.status)
+    await c.close()
+
+asyncio.run(ws_flow())
 print("ALL PASS" if not FAIL else f"{FAIL} FAILED")
 sys.exit(1 if FAIL else 0)
