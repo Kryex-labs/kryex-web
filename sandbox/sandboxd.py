@@ -351,7 +351,7 @@ async def handler(conn: ServerConnection):
     backend.clients[no] = client
     if page:
         backend.pages[no] = page
-    log(f"client {no} {'re' if back is not None else ''}attached ({len(backend.clients)} open"
+    log(f"client {no} {'re' if back is not None else ''}attached from {conn.remote_address[0]} ({len(backend.clients)} open"
         f"{f', {len(kept)} kept frames' if kept else ''})")
     if backend.ready:
         client.push(json.dumps({"type": "host_event", "event": "backend-ready"}))
