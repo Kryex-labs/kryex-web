@@ -270,11 +270,31 @@ def _authorized(headers: Headers) -> bool:
     return bool(TOKEN) and hmac.compare_digest(given.encode(), TOKEN.encode())
 
 
+def _from_this_machine(conn: ServerConnection) -> bool:
+    import ipaddress
+    try:
+        peer = ipaddress.ip_address(str(conn.remote_address[0]).split("%")[0])
+        local = ipaddress.ip_address(str(conn.local_address[0]).split("%")[0])
+    except Exception:
+        return True                                        # can't tell: refuse
+    if getattr(peer, "ipv4_mapped", None):
+        peer = peer.ipv4_mapped
+    if getattr(local, "ipv4_mapped", None):
+        local = local.ipv4_mapped
+    return peer.is_loopback or peer.is_unspecified or peer == local
+
+
 def process_request(conn: ServerConnection, request: Request) -> Response | None:
     # Only the broker talks to sandboxd, and it is not a browser: anything carrying a browser Origin is a web page --
     # e.g. one opened in this machine's own Code-tab browser (sandbox/kxbrowser.py) -- and is refused before the token
     # check. (The token is required on top; a page can't set an Authorization header on a WebSocket anyway.)
     if request.headers.get("Origin") is not None:
+        return conn.respond(403, "forbidden\n")
+    # Only the broker, from outside this machine. Code running here (the agent, a terminal, its browser) runs as the
+    # same user as this server and could find the token (it is in the container's environment, which tini and any
+    # process can read): a connection from this machine itself (loopback, or its own address) is refused whatever
+    # token it carries -- so nothing on the machine can type into the person's terminal or drive their browser tab.
+    if _from_this_machine(conn):
         return conn.respond(403, "forbidden\n")
     if request.path == "/healthz":
         return conn.respond(200, "ok\n")
@@ -436,7 +456,23 @@ async def idle_watch():
             return
 
 
+def _not_dumpable():
+    """The agent, its tools and the terminal run as this same user, so by default they could read this process's
+    environment (/proc/<pid>/environ holds SANDBOX_TOKEN) or attach a debugger, then connect to this server as if they
+    were the broker: type into the person's terminal, drive their browser tab. Non-dumpable makes /proc/<pid>/environ,
+    /proc/<pid>/mem and ptrace off-limits to same-user processes. Children (backend, shell) are unaffected: execve
+    makes them dumpable again, and they never get the token (Backend.env is an allow-list)."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(4, 0, 0, 0, 0) != 0:                # PR_SET_DUMPABLE = 4
+            log("could not make this process non-dumpable:", ctypes.get_errno())
+    except Exception as e:
+        log("could not make this process non-dumpable:", e)
+
+
 async def main():
+    _not_dumpable()
     if not TOKEN:
         log("SANDBOX_TOKEN is not set: refusing to start")
         sys.exit(2)

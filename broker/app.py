@@ -548,7 +548,11 @@ async def ws_relay(request: web.Request):
     u = current_user(request)
     if not same_origin(request):
         return web.Response(status=403, text="forbidden")
-    ws = web.WebSocketResponse(max_msg_size=MAX_FRAME, heartbeat=25)
+    # The page's own id travels as a WebSocket subprotocol ("kx-page.<id>"), not in the URL, so it never lands in
+    # access logs; the handshake echoes it back.
+    offered = [p.strip() for p in request.headers.get("Sec-WebSocket-Protocol", "").split(",")]
+    page_proto = next((p for p in offered if re.fullmatch(r"kx-page\.[A-Za-z0-9_-]{8,40}", p)), "")
+    ws = web.WebSocketResponse(max_msg_size=MAX_FRAME, heartbeat=25, protocols=(page_proto,) if page_proto else ())
     await ws.prepare(request)
     if not u:
         await ws.close(code=4401, message=b"signed out")
@@ -575,8 +579,7 @@ async def ws_relay(request: web.Request):
             return ws
         presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
         try:
-            page = request.query.get("page", "")
-            await relay(ws, endpoint, page if re.fullmatch(r"[A-Za-z0-9_-]{8,40}", page) else "")
+            await relay(ws, endpoint, page_proto[len("kx-page."):] if page_proto else "")
         finally:
             presence.cancel()
     finally:

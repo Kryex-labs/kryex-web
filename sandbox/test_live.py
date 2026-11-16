@@ -9,6 +9,8 @@
       ("../../etc/x" stays inside); over 50 MB refused; a chunk out of order refused; an unfinished upload isn't kept
   LV3 terminal: a real shell (echo comes back as output), list() returns its recent output, cwd outside /data falls
       back inside, kill -> exit event; nothing listens on a new port
+  LV4 code on the machine (same user) can't use sandboxd: its environment is unreadable, and a connection from the
+      machine itself is refused even with the real token (loopback and the machine's own address)
 """
 import asyncio
 import base64
@@ -144,7 +146,53 @@ async def lv3(ws):
     check(exited, "LV3e kill -> the shell exits and says so")
 
 
+PROBE = r"""
+import os, socket, base64
+# 1) sandboxd's own environment (the python process running sandboxd.py, not tini)
+me = None
+for p in os.listdir("/proc"):
+    if p.isdigit():
+        try:
+            cmd = open(f"/proc/{p}/cmdline", "rb").read().split(bytes(1))
+            if cmd and b"python" in cmd[0] and any(c.endswith(b"sandboxd.py") for c in cmd):
+                me = p
+        except OSError:
+            pass
+try:
+    open(f"/proc/{me}/environ", "rb").read()
+    print("ENV READABLE")
+except PermissionError:
+    print("ENV REFUSED")
+# 2) the attack: connect from inside the machine WITH the real token (it is in this process's env too)
+tok = os.environ.get("SANDBOX_TOKEN", "")
+CRLF = chr(13) + chr(10)
+def try_ws(host):
+    s = socket.create_connection((host, 8080), timeout=5)
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = CRLF.join([f"GET /ws HTTP/1.1", f"Host: {host}:8080", "Upgrade: websocket", "Connection: Upgrade",
+                     f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13", f"Authorization: Bearer {tok}", "", ""])
+    s.sendall(req.encode())
+    line = s.recv(200).split(CRLF.encode())[0].decode()
+    s.close()
+    return line
+own = socket.gethostbyname(socket.gethostname())
+print("LOOPBACK", try_ws("127.0.0.1"))
+print("OWNIP", own, try_ws(own))
+"""
+
+
+def lv4():
+    out = subprocess.run(["docker", "exec", "-i", CONTAINER, "python", "-"], input=PROBE, capture_output=True, text=True)
+    o = out.stdout + out.stderr
+    check("ENV REFUSED" in o, "LV4a sandboxd's own environment is unreadable to same-user code", o)
+    lb = next((l for l in o.splitlines() if l.startswith("LOOPBACK")), "")
+    oi = next((l for l in o.splitlines() if l.startswith("OWNIP")), "")
+    check("403" in lb and "403" in oi,
+          "LV4b code on the machine, even holding the real token, can't connect (loopback and own address refused)", o)
+
+
 async def main():
+    lv4()
     await lv1()
     async with connect(URL, additional_headers=hdr("pageCCCC3333"), max_size=64 * 1024 * 1024) as ws:
         await lv2(ws)

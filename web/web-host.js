@@ -185,11 +185,15 @@
     pending.clear();
   }
 
+  const RECONNECT_WAIT_MS = 150 * 1000;
+  let giveUp = 0;
+
   function connect() {
-    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?mode=${MODE}&page=${PAGE_ID}`;
-    ws = new WebSocket(url);
+    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?mode=${MODE}`;
+    ws = new WebSocket(url, [`kx-page.${PAGE_ID}`]);            // the page id rides in a header, never in logged URLs
     ws.onopen = () => {
       stats.opens++;
+      clearTimeout(giveUp); giveUp = 0;               // back in time: the machine kept this page's answers for it
       backoff = 800;
       banner('');
       for (const f of outbox.splice(0)) ws.send(f);
@@ -223,9 +227,12 @@
     ws.onclose = (ev) => {
       stats.closes.push(ev.code);
       ws = null;
-      failPending('The connection to your Kryex cloud machine was interrupted. Try again in a moment.');
-      if (ev.code === 4401) { reauth(); return; }
-      if (ev.code === 4429) { banner(ev.reason || 'Too many open sessions. Close one and reload.'); return; }
+      const why = 'The connection to your Kryex cloud machine was interrupted. Try again in a moment.';
+      if (ev.code === 4401) { failPending(why); reauth(); return; }
+      if (ev.code === 4429) { failPending(why); banner(ev.reason || 'Too many open sessions. Close one and reload.'); return; }
+      // Don't give up on running answers yet: if the link comes back within RECONNECT_WAIT_MS, the machine hands this
+      // page what they said meanwhile (sandboxd keeps it for 3 minutes). Only then are they reported as cut off.
+      if (!giveUp) giveUp = setTimeout(() => { giveUp = 0; failPending(why); }, RECONNECT_WAIT_MS);
       banner(ready ? 'Reconnecting to your Kryex cloud…' : 'Starting your Kryex cloud machine…');
       setTimeout(connect, backoff);
       backoff = Math.min(backoff * 1.8, 15000);
