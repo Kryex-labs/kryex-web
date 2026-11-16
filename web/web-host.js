@@ -305,30 +305,70 @@
     let url = '', back = false, fwd = false, opened = null, cast = false, size = { w: 0, h: 0 }, img = null, ro = null;
     views.set(key, el); viewsById.set(id, el);
     const setAttr = el.setAttribute.bind(el);
+    // The panel reopens its tabs as the app loads -- often before the cloud machine is ready, or after it restarted.
+    // Opening (and the page it should show) is retried until the machine answers, instead of failing once and
+    // leaving a blank panel with a wrong "can't reach Kryex Cloud" message.
+    let want = '', tries = 0, retryTimer = 0, going = false;
+    const notReady = (e) => /isn.t connected yet|interrupted|didn.t answer|isn.t open|restarted/i.test(String(e && e.message));
+    const retry = () => {
+      if (retryTimer || !el.isConnected || tries > 40) return;
+      tries++;
+      retryTimer = setTimeout(() => { retryTimer = 0; open().catch(() => {}); }, Math.min(700 * tries, 5000));
+    };
     const open = () => {
-      if (!opened) { opened = brpc('open', { key }).catch((e) => { opened = null; throw e; }); opened.then(() => resize(), () => {}); }
+      if (!opened) {
+        opened = brpc('open', { key }).catch((e) => { opened = null; throw e; });
+        opened.then((r) => {
+          tries = 0;
+          cast = false; size = { w: 0, h: 0 };          // set its size and stream again
+          resize();
+          if (want && !going && !(r && r.existing)) brpc('navigate', { key, url: want }).catch(() => {});   // a new tab: load its page
+        }, () => retry());
+      }
       return opened;
     };
+    // The machine (re)started: (re)open this tab there -- opening is idempotent, so a tab it still has just goes on.
+    window.addEventListener('kryex:backend-ready', () => { if (el.isConnected && !fromSnapshot) { opened = null; open().catch(() => {}); } });
+    // Any request answered "that tab isn't open" (the machine restarted, or the tab was closed while this element
+    // was being moved): open it again and load its page, instead of staying blank.
+    const call = (op, body) => brpc(op, body).catch((e) => {
+      if (/isn.t open/i.test(String(e && e.message)) && el.isConnected) { opened = null; cast = false; size = { w: 0, h: 0 }; open().catch(() => {}); }
+      throw e;
+    });
     const fail = (u, e) => el.dispatchEvent(Object.assign(new Event('did-fail-load'),
-      { errorCode: -2, errorDescription: e.message, validatedURL: u, isMainFrame: true }));
-    const go = (u) => { if (u && u !== url) open().then(() => brpc('navigate', { key, url: u })).catch((e) => fail(u, e)); };
+      { errorCode: -2, errorDescription: String(e.message || '').replace(/net::ERR_[A-Z_]+/g, 'the page didn’t load'), validatedURL: u, isMainFrame: true }));
+    const go = (u) => {
+      if (!u || u === url) return;
+      want = u;
+      going = true;
+      open().then(() => brpc('navigate', { key, url: u })).finally(() => { going = false; }).catch((e) => {
+        if (/isn.t open|restarted/i.test(String(e && e.message))) { opened = null; open().catch(() => {}); return; }
+        if (notReady(e)) return;                      // opening is being retried; it navigates to `want` once open
+        fail(u, e);
+      });
+    };
     function resize() {
       const r = el.getBoundingClientRect();
       const w = Math.round(r.width), h = Math.round(r.height);
       const visible = w > 40 && h > 40 && el.isConnected;
       if (!opened) return;                                // after the tab is open (mount and open() call back here)
-      if (visible && (Math.abs(w - size.w) > 2 || Math.abs(h - size.h) > 2)) {
-        size = { w, h };
-        // The page lays out at the panel's size, like the desktop's webview does.
-        opened.then(() => brpc('cdp', { key, method: 'Emulation.setDeviceMetricsOverride',
-          params: { width: w, height: h, deviceScaleFactor: 1, mobile: false } })).catch(() => { size = { w: 0, h: 0 }; });
+      // The page lays out at the panel's size (like the desktop's webview) and renders at this screen's pixel density,
+      // and the live view streams at that real-pixel size: as sharp as the rest of the app, not a blown-up 1x picture.
+      const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+      const resized = visible && (Math.abs(w - size.w) > 2 || Math.abs(h - size.h) > 2 || dpr !== size.dpr);
+      if (resized) {
+        size = { w, h, dpr };
+        opened.then(() => call('cdp', { key, method: 'Emulation.setDeviceMetricsOverride',
+          params: { width: w, height: h, deviceScaleFactor: dpr, mobile: false } })).catch(() => { size = { w: 0, h: 0 }; });
       }
-      if (visible !== cast) {
+      if (visible !== cast || (visible && resized)) {
         cast = visible;
-        opened.then(() => brpc('cast', { key, on: visible, w: Math.max(w, 320), h: Math.max(h, 240) })).catch(() => { cast = false; });
+        opened.then(() => call('cast', { key, on: visible, w: Math.round(Math.max(w, 320) * dpr), h: Math.round(Math.max(h, 240) * dpr) }))
+          .catch(() => { cast = false; });
       }
     }
     function mount() {
+      views.set(key, el); viewsById.set(id, el);
       if (!img) {
         img = document.createElement('img');
         img.alt = ''; img.draggable = false; img.tabIndex = 0;
@@ -355,6 +395,10 @@
         ro?.disconnect();
         views.delete(key); viewsById.delete(id);
         brpc('close', { key }).catch(() => {});
+        // If this element is attached again later (the panel restores and re-parents its tabs), it must open a
+        // fresh tab on the machine and load its page again, not believe the closed one is still there.
+        opened = null; cast = false; size = { w: 0, h: 0 }; ro = null;
+        if (img) { img.remove(); img = null; }
       }, 0);
     }
     function wireInput() {
@@ -394,7 +438,7 @@
         if (m.event === 'frame') { if (m.data && img) img.src = `data:image/jpeg;base64,${m.data}`; return; }
         if ('canGoBack' in m) back = !!m.canGoBack;
         if ('canGoForward' in m) fwd = !!m.canGoForward;
-        if (m.url) { url = m.url; if (el.getAttribute('src') !== m.url) setAttr('src', m.url); }
+        if (m.url) { url = m.url; want = m.url; if (el.getAttribute('src') !== m.url) setAttr('src', m.url); }
         const ev = new Event(m.event);
         for (const k of ['url', 'title', 'level', 'message', 'line', 'sourceId', 'errorCode', 'errorDescription', 'validatedURL', 'isMainFrame']) {
           if (k in m) ev[k] = m[k];
@@ -951,6 +995,7 @@
     }
     MODE = to;
     document.documentElement.dataset.kxMode = to;
+    window.dispatchEvent(new CustomEvent('kxw:mode', { detail: { mode: to } }));
     if (push) history.pushState({ kxMode: to }, '', `/${to}`);
     document.title = 'Kryex Code';
     // A fresh, unsent session first, so the switch below never moves a session that is running or has history.
@@ -997,6 +1042,160 @@
     else watch();
     window.addEventListener('kryex:locale-ready', fixHint);
     window.addEventListener('kryex:locale-changed', fixHint);
+  }
+
+
+  /* ── Each tab shows only its own sessions; what is happening in the other one shows as a status ─────────
+     The app keeps a session that is running (or needs you) in the sidebar whatever the list says, so a running Code
+     session used to appear in Chat, and a click opened it there. Rows and groups of the other tab are hidden here.
+     Instead, the other tab's icon carries one dot for the most urgent thing happening in it -- needs your input
+     (amber), failed (red), running (blue, pulsing), finished since you last looked (green) -- and the sidebar shows a
+     small "Activity" line; clicking it lists every session that is running, waiting, failed or just finished, in
+     both tabs, and opens the one you pick (in its own tab). */
+  {
+    const statuses = new Map();                 // convId -> { status, kind, at }
+    const kindOf = (convId) => {
+      const row = window.__kryexSessionRow?.(convId);
+      if (row) return isCodeSession(row) ? 'code' : 'chat';
+      const cv = window.__kryexActiveConv?.();
+      if (cv && cv.convId === convId && cv.repoRoot) {
+        return String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS ? 'code' : 'chat';
+      }
+      const known = statuses.get(convId);
+      return known ? known.kind : MODE;
+    };
+    const RANK = { attention: 4, error: 3, running: 2, done: 1 };
+    const LABEL = { attention: 'needs your input', error: 'failed', running: 'running', done: 'finished' };
+
+    function filterSidebar() {
+      const list = document.querySelector('.session-scroll');
+      if (!list) return;
+      for (const row of list.querySelectorAll('.sess-item[data-conv-id]')) {
+        const kind = kindOf(row.dataset.convId);
+        row.classList.toggle('kxw-other-tab', kind !== MODE);
+      }
+      for (const g of list.querySelectorAll('.sess-group')) {
+        const rows = [...g.querySelectorAll('.sess-item[data-conv-id]')];
+        g.classList.toggle('kxw-other-tab', rows.length > 0 && rows.every((r) => r.classList.contains('kxw-other-tab')));
+      }
+    }
+
+    function render() {
+      filterSidebar();
+      const other = MODE === 'chat' ? 'code' : 'chat';
+      for (const mode of ['chat', 'code']) {
+        const a = document.querySelector(`.kxw-tabs a[data-mode="${mode}"]`);
+        if (!a) continue;
+        let top = '';
+        for (const s of statuses.values()) if (s.kind === mode && (!top || RANK[s.status] > RANK[top])) top = s.status;
+        if (mode === MODE) top = '';           // the tab you're in shows its dots in its own sidebar
+        if (top) a.dataset.kxStatus = top; else delete a.dataset.kxStatus;
+        a.title = mode === 'chat' ? 'Chat' : 'Code';
+        if (top) a.title += ` — a session ${LABEL[top]}`;
+      }
+      const busy = [...statuses.values()].filter((s) => s.status !== 'done' || s.kind === other);
+      let pill = document.getElementById('kxw-activity');
+      if (!busy.length) { pill?.remove(); return; }
+      if (!pill) {
+        pill = document.createElement('button');
+        pill.type = 'button'; pill.id = 'kxw-activity'; pill.className = 'kxw-activity';
+        pill.addEventListener('click', (e) => { e.stopPropagation(); togglePanel(); });
+        const anchor = document.querySelector('.kxw-side .sidebar-search, .kxw-side .sess-filter, .kxw-side #new-session');
+        (anchor?.parentElement || document.querySelector('.kxw-side'))?.insertBefore(pill, anchor?.nextSibling || null);
+      }
+      const counts = {};
+      for (const s of busy) counts[s.status] = (counts[s.status] || 0) + 1;
+      const top = Object.keys(counts).sort((x, y) => RANK[y] - RANK[x])[0];
+      const parts = ['attention', 'error', 'running', 'done'].filter((k) => counts[k]).map((k) => `${counts[k]} ${LABEL[k]}`);
+      pill.dataset.kxStatus = top;
+      pill.innerHTML = `<span class="kxw-act-dot" aria-hidden="true"></span><span>${parts.join(' · ')}</span>`;
+      pill.title = 'Sessions that are running, waiting or just finished — click to see them';
+      if (panel) fillPanel();
+    }
+
+    let panel = null;
+    function togglePanel() {
+      if (panel) { panel.remove(); panel = null; return; }
+      panel = document.createElement('div');
+      panel.className = 'kxw-act-panel popover open';
+      panel.setAttribute('role', 'dialog');
+      panel.setAttribute('aria-label', 'Session activity');
+      document.body.appendChild(panel);
+      fillPanel();
+      const r = document.getElementById('kxw-activity')?.getBoundingClientRect();
+      if (r) { panel.style.left = `${Math.round(r.left)}px`; panel.style.top = `${Math.round(r.bottom + 6)}px`; }
+    }
+    document.addEventListener('click', (e) => { if (panel && !e.target.closest?.('.kxw-act-panel, #kxw-activity')) { panel.remove(); panel = null; } });
+    document.addEventListener('keydown', (e) => { if (panel && e.key === 'Escape') { panel.remove(); panel = null; } });
+
+    function fillPanel() {
+      const items = [...statuses.entries()].sort((a, b) => (RANK[b[1].status] - RANK[a[1].status]) || (b[1].at - a[1].at));
+      const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      panel.innerHTML = '<div class="kxw-act-head">Activity</div>' + (items.length ? items.map(([id, s]) => {
+        const title = window.__kryexSessionRow?.(id)?.title || s.title || 'New session';
+        return `<button type="button" class="kxw-act-row" data-id="${esc(id)}" data-kx-status="${s.status}">`
+          + `<span class="kxw-act-dot" aria-hidden="true"></span><span class="kxw-act-title">${esc(title)}</span>`
+          + `<span class="kxw-act-meta">${s.kind === 'code' ? 'Code' : 'Chat'} · ${LABEL[s.status]}</span></button>`;
+      }).join('') : '<p class="kxw-act-none">Nothing running.</p>');
+      panel.querySelectorAll('.kxw-act-row').forEach((b) => b.addEventListener('click', () => openSession(b.dataset.id)));
+    }
+
+    async function openSession(convId) {
+      panel?.remove(); panel = null;
+      const s = statuses.get(convId);
+      if (s && s.kind !== MODE) await window.__kxwSwitchMode?.(s.kind);
+      for (let i = 0; i < 12; i++) {
+        const row = document.querySelector(`.sess-item-main[data-conv-id="${CSS.escape(convId)}"]`);
+        if (row) { row.click(); return; }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    }
+
+    // Every state change the app reports (stream.js -> sessions.js) passes through here too.
+    const hook = () => {
+      const orig = window.__kryexSetSessionStatus;
+      if (typeof orig !== 'function' || orig.__kxw) return !!orig;
+      const wrapped = (convId, status) => {
+        orig(convId, status);
+        if (!convId) return;
+        if (!status || status === 'idle') statuses.delete(convId);
+        else {
+          const title = window.__kryexSessionRow?.(convId)?.title || (window.__kryexActiveConv?.()?.convId === convId ? window.__kryexActiveConv().title : '');
+          statuses.set(convId, { status, kind: kindOf(convId), at: Date.now(), title });
+        }
+        render();
+      };
+      wrapped.__kxw = true;
+      window.__kryexSetSessionStatus = wrapped;
+      return true;
+    };
+    if (!hook()) window.addEventListener('load', hook, { once: true });
+    // A finished session you have now looked at is no longer news.
+    window.addEventListener('kryex:conv-activated', () => {
+      const cv = window.__kryexActiveConv?.();
+      const s = cv && statuses.get(cv.convId);
+      if (s && s.status === 'done') { statuses.delete(cv.convId); }
+      render();
+    });
+    window.addEventListener('kxw:mode', render);
+    document.addEventListener('DOMContentLoaded', () => {
+      const list = document.querySelector('.session-scroll');
+      if (list) new MutationObserver(filterSidebar).observe(list, { childList: true, subtree: true });
+      render();
+    }, { once: true });
+
+    // Search: a small icon next to "Report a problem", not a wide box in the title bar (Ctrl+K still opens it).
+    const moveSearch = () => {
+      const btn = document.getElementById('open-palette');
+      const bug = document.getElementById('account-report');
+      if (!btn || !bug || btn.classList.contains('kxw-search-icon')) return;
+      btn.classList.add('kxw-search-icon');
+      btn.title = 'Search or run a command (Ctrl+K)';
+      btn.setAttribute('aria-label', 'Search or run a command');
+      bug.parentElement.insertBefore(btn, bug);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', moveSearch, { once: true });
+    else moveSearch();
   }
 
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */

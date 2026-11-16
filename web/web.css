@@ -87,6 +87,47 @@ html[data-kx-mode="chat"] #toggle-browser,
 html[data-kx-mode="chat"] #toggle-files,
 html[data-kx-mode="chat"] #toggle-changes { display: none !important; }
 
+/* ── Each tab its own sessions; the other tab's activity as a status (web-host.js) ─────────────────── */
+.session-scroll .kxw-other-tab { display: none !important; }
+.kxw-tabs a[data-mode] { position: relative; }
+.kxw-tabs a[data-kx-status]::after {
+  content: ""; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--surface-1, #141416); background: var(--kxw-st, #6b9bff);
+}
+[data-kx-status="running"] { --kxw-st: #6b9bff; }
+[data-kx-status="attention"] { --kxw-st: #e5a50a; }
+[data-kx-status="error"] { --kxw-st: #e5534b; }
+[data-kx-status="done"] { --kxw-st: #3fb950; }
+.kxw-tabs a[data-kx-status="running"]::after { animation: kxw-pulse 1.6s ease-in-out infinite; }
+@keyframes kxw-pulse { 50% { opacity: .35; } }
+.kxw-activity {
+  display: flex; align-items: center; gap: 8px; width: calc(100% - 16px); margin: 4px 8px; padding: 6px 10px;
+  border: 0; border-radius: 8px; background: var(--surface-2, rgba(255,255,255,.04)); cursor: pointer; text-align: left;
+  color: var(--text-2, #c8c8c8); font: 500 12.5px/1.3 Inter, system-ui, sans-serif;
+}
+.kxw-activity:hover { background: var(--surface-3, rgba(255,255,255,.08)); color: var(--text-1, #eee); }
+.kxw-act-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--kxw-st, #6b9bff); }
+[data-kx-status="running"] > .kxw-act-dot { animation: kxw-pulse 1.6s ease-in-out infinite; }
+.kxw-act-panel {
+  position: fixed; z-index: 1200; width: 300px; max-height: 360px; overflow: auto; padding: 6px;
+  border-radius: 10px; background: var(--surface-1, #141416);
+  box-shadow: 0 16px 50px rgba(0,0,0,.4), 0 0 0 1px var(--line-strong, rgba(255,255,255,.1));
+}
+.kxw-act-head { padding: 6px 8px 8px; color: var(--text-3, #9a9a9a); font: 600 11.5px/1 Inter, system-ui, sans-serif;
+  text-transform: uppercase; letter-spacing: .06em; }
+.kxw-act-row { display: grid; grid-template-columns: 8px 1fr; gap: 2px 10px; align-items: center; width: 100%;
+  padding: 8px; border: 0; border-radius: 8px; background: none; cursor: pointer; text-align: left; color: var(--text-1, #eee); }
+.kxw-act-row:hover { background: var(--surface-3, rgba(255,255,255,.06)); }
+.kxw-act-title { font: 500 13px/1.3 Inter, system-ui, sans-serif; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kxw-act-meta { grid-column: 2; color: var(--text-3, #9a9a9a); font: 400 12px/1.3 Inter, system-ui, sans-serif; }
+.kxw-act-none { margin: 4px 8px 8px; color: var(--text-3, #9a9a9a); font-size: 12.5px; }
+@media (prefers-reduced-motion: reduce) { .kxw-tabs a[data-kx-status]::after, .kxw-act-dot { animation: none !important; } }
+/* Search: an icon beside "Report a problem" (Ctrl+K still opens it) */
+#open-palette.kxw-search-icon { width: 28px; height: 28px; min-width: 0; padding: 0; margin: 0; justify-content: center;
+  border: 0; background: none; box-shadow: none; flex: none; }
+#open-palette.kxw-search-icon > span, #open-palette.kxw-search-icon > kbd { display: none !important; }
+#open-palette.kxw-search-icon:hover { background: var(--surface-3, rgba(255,255,255,.08)); border-radius: 6px; }
+
 /* Attach on the web: files and photos upload to the cloud machine; folders come from GitHub in the Code tab. */
 #att-menu .pop-item[data-act="folder"] { display: none !important; }
 

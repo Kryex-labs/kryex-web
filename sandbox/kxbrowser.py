@@ -49,6 +49,32 @@ def _log(*a):
     print(time.strftime("%H:%M:%S"), "kxbrowser:", *a, file=sys.stderr, flush=True)
 
 
+_PAGE_ERRORS = {
+    "net::ERR_CONNECTION_REFUSED": "nothing is answering at this address yet; if it's your app, start its server first",
+    "net::ERR_NAME_NOT_RESOLVED": "this address doesn't exist",
+    "net::ERR_ADDRESS_UNREACHABLE": "this address can't be reached from your cloud machine",
+    "net::ERR_CONNECTION_TIMED_OUT": "the site took too long to answer",
+    "net::ERR_TIMED_OUT": "the site took too long to answer",
+    "net::ERR_CONNECTION_RESET": "the site closed the link before the page loaded",
+    "net::ERR_CONNECTION_CLOSED": "the site closed the link before the page loaded",
+    "net::ERR_EMPTY_RESPONSE": "the site sent back an empty page",
+    "net::ERR_INTERNET_DISCONNECTED": "your cloud machine has no internet access right now",
+    "net::ERR_BLOCKED_BY_CLIENT": "this page was blocked",
+    "net::ERR_ABORTED": "the page load was stopped",
+}
+
+
+def page_error(text: str) -> str:
+    """A page's own load error in plain words. The app turns raw network errors ("net::ERR_...") into "Can't reach
+    Kryex Cloud", which is wrong here: it is the PAGE that failed (e.g. localhost:3000 before its server starts)."""
+    text = str(text or "")
+    if text in _PAGE_ERRORS:
+        return _PAGE_ERRORS[text]
+    if text.startswith("net::ERR_CERT"):
+        return "the site's security certificate isn't valid"
+    return "the page didn't load (" + text.replace("net::", "").lower().replace("_", " ").replace("connection", "link") + ")"
+
+
 class Browser:
     def __init__(self, push):
         self.push = push                     # push(dict): send an event frame to every open tab of the person
@@ -269,7 +295,7 @@ class Browser:
     async def open(self, key: str, url: str = "") -> dict:
         await self.ensure()
         if key in self.tabs:
-            return {"ok": True}
+            return {"ok": True, "existing": True}          # the page reconnected: the tab and its page are still here
         if len(self.tabs) >= MAX_TABS:
             return {"ok": False, "error": f"At most {MAX_TABS} browser tabs on a cloud machine."}
         target = (await self.call("Target.createTarget", {"url": "about:blank"}))["targetId"]
@@ -296,7 +322,10 @@ class Browser:
             return {"ok": False, "error": "Only http:// and https:// pages can be opened."}
         res = await self.call("Page.navigate", {"url": url}, session=t["session"])
         if res.get("errorText"):
-            self._emit(key, "did-fail-load", errorCode=-2, errorDescription=res["errorText"], validatedURL=url, isMainFrame=True)
+            # ERR_ABORTED: superseded by a newer navigation, not a failure (the app ignores errorCode -3, like Electron).
+            code = -3 if res["errorText"] == "net::ERR_ABORTED" else -2
+            self._emit(key, "did-fail-load", errorCode=code, errorDescription=page_error(res["errorText"]), validatedURL=url,
+                       isMainFrame=True)
         return {"ok": True}
 
     async def evaluate(self, key: str, code: str):
@@ -333,11 +362,36 @@ class Browser:
         return await self.call(method, params or {}, session=self._tab(key)["session"], timeout=60)
 
     async def cast(self, key: str, on: bool, w: int = 1280, h: int = 800) -> dict:
+        """The live view, at the size the panel shows it in real pixels (the page sends width x devicePixelRatio), so
+        it is as sharp as the rest of the app. A new size restarts the stream at that size."""
         t = self._tab(key)
+        lock = t.setdefault("cast_lock", asyncio.Lock())   # two resizes at once must not both start a stream
+        async with lock:
+            return await self._cast(t, key, on, w, h)
+
+    async def _cast(self, t: dict, key: str, on: bool, w: int, h: int) -> dict:
+        dims = (int(min(max(w, 320), 3840)), int(min(max(h, 240), 2400)))
+        if on and t.get("cast") and t.get("cast_dims") != dims:
+            await self.call("Page.stopScreencast", session=t["session"])
+            t["cast"] = False
         if on and not t.get("cast"):
-            await self.call("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": int(min(max(w, 320), 1920)),
-                                                     "maxHeight": int(min(max(h, 240), 1600)), "everyNthFrame": 1}, session=t["session"])
+            try:
+                await self.call("Page.startScreencast", {"format": "jpeg", "quality": 82, "maxWidth": dims[0],
+                                                         "maxHeight": dims[1], "everyNthFrame": 1}, session=t["session"])
+            except RuntimeError as e:
+                if "already active" not in str(e):
+                    raise
             t["cast"] = True
+            t["cast_dims"] = dims
+            # A page that is already drawn sends no screencast frame until something on it changes: send one picture
+            # now, so the panel never sits blank (or on an old, wrong-size frame) after opening or resizing.
+            try:
+                shot = await self.call("Page.captureScreenshot", {"format": "jpeg", "quality": 82,
+                                                                  "optimizeForSpeed": True}, session=t["session"], timeout=15)
+                if shot.get("data"):
+                    self._emit(key, "frame", data=shot["data"])
+            except Exception:
+                pass
         elif not on and t.get("cast"):
             await self.call("Page.stopScreencast", session=t["session"])
             t["cast"] = False
