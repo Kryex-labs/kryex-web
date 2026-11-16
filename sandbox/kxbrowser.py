@@ -91,9 +91,23 @@ class Browser:
 
     # ── Chromium + the DevTools pipe ──────────────────────────────────────
     async def ensure(self):
+        """Chromium running and ANSWERING. A start that stalls (it happens under load) is stopped cleanly -- process
+        group killed, profile deleted -- and tried once more, instead of leaving a half-started browser that fails
+        every later call."""
         async with self.lock:
             if self.writer is not None and self.proc and self.proc.returncode is None:
                 return
+            for attempt in (1, 2):
+                try:
+                    await self._start()
+                    return
+                except Exception as e:
+                    _log(f"chromium start attempt {attempt} failed: {type(e).__name__}")
+                    await self.stop()
+            raise RuntimeError("The browser didn't start on your cloud machine. Try again in a moment.")
+
+    async def _start(self):
+        if True:
             exe = shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
             if not exe:
                 raise RuntimeError("Chromium isn't installed on this cloud machine.")
@@ -127,6 +141,7 @@ class Browser:
             # reader vanished and the browser looked "stopped").
             self._keep(self._read(reader))
             self._keep(self._handle_events(self.events))
+            await self.call("Browser.getVersion", timeout=20)        # answering, before anything else
             await self.call("Target.setDiscoverTargets", {"discover": True})
             try:
                 await self.call("Browser.setDownloadBehavior", {"behavior": "deny"})
