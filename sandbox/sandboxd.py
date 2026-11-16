@@ -38,6 +38,7 @@ import kxgit  # noqa: E402  GitHub through Kryex Cloud's git proxy (no token on 
 import kxbrowser  # noqa: E402  the Code tab's browser: headless Chromium on this machine
 import kxfiles  # noqa: E402  attachments the browser uploads (/data/uploads)
 import kxterm  # noqa: E402  the Code tab's terminal: a shell on this machine
+import kxsummary  # noqa: E402  the session list, for the desktop app (no content)
 import re as _re  # noqa: E402
 
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
@@ -187,6 +188,7 @@ class Backend:
                 continue
             if not raw:
                 break
+            before = self.last_activity
             self.last_activity = time.time()              # the agent is working (even with no one watching)
             line = raw.decode("utf-8", "replace").strip()
             if not line:
@@ -199,6 +201,13 @@ class Backend:
                 self.ready = True
                 line = json.dumps({"type": "host_event", "event": "backend-ready"})
             rid = obj.get("id")
+            if isinstance(rid, str) and rid.startswith("kxs:"):
+                # sandboxd's own call (the session summary): not activity -- it must never keep an idle machine up
+                self.last_activity = before
+                fut = _internal.get(rid)
+                if fut is not None and not fut.done():
+                    fut.set_result(obj)
+                continue
             if isinstance(rid, str) and rid.startswith("c") and ":" in rid:
                 no, _, orig = rid[1:].partition(":")
                 c = self.clients.get(int(no)) if no.isdigit() else None
@@ -393,6 +402,20 @@ async def handler(conn: ServerConnection):
 
 
 _tasks: set = set()
+_internal: dict = {}                                       # sandboxd's own backend calls: id -> future
+
+
+async def backend_call(path: str, body: dict, timeout: float = 20) -> dict:
+    """Ask the backend something on sandboxd's own account (not a tab's). Doesn't count as activity."""
+    import secrets as _secrets
+    rid = f"kxs:{_secrets.token_hex(6)}"
+    fut = asyncio.get_running_loop().create_future()
+    _internal[rid] = fut
+    try:
+        await backend.write({"command": "rpc", "id": rid, "method": "POST", "path": path, "body": body})
+        return await asyncio.wait_for(fut, timeout)
+    finally:
+        _internal.pop(rid, None)
 
 
 def _keep(coro):
@@ -500,6 +523,7 @@ async def main():
     await backend.start()
     if IDLE_EXIT_S > 0:
         _keep(idle_watch())
+    _keep(kxsummary.loop(backend, backend_call, log))
     stop = asyncio.get_running_loop().create_future()
     for s in (signal.SIGTERM, signal.SIGINT):
         try:

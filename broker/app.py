@@ -45,6 +45,9 @@ STATIC_DIR = ROOT / "broker" / "static"
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "https://dtbqczgyiqoawmulaean.supabase.co").rstrip("/")
 SUPABASE_ANON_KEY = os.environ.get("SUPABASE_ANON_KEY", "")
 WEB_CLIENT_KEY = os.environ.get("WEB_CLIENT_KEY", "")
+# The Kryex Code desktop app reaching the person's cloud machine: a short-lived pass Kryex Cloud mints from the desktop's
+# licence (kryex-cloud app/web_desktop.py), signed with this key (Kryex Cloud and this broker only). Empty = off.
+DESKTOP_BROKER_KEY = os.environ.get("DESKTOP_BROKER_KEY", "")
 KRYEX_CLOUD_URL = os.environ.get("KRYEX_CLOUD_URL", "https://auth.kryexlabs.com")
 DEV_SKIP_SIGNIN_TO_MACHINE = (not PROD) and os.environ.get("DEV_SKIP_ADOPT") == "1"
 
@@ -95,6 +98,35 @@ def json_error(status: int, message: str, **extra) -> web.Response:
 
 def current_user(request: web.Request) -> dict | None:
     return signer.verify(request.cookies.get(SESSION_COOKIE))
+
+
+def desktop_user(request: web.Request) -> dict | None:
+    """Authorization: Bearer kxd1.<payload>.<mac> from the Kryex Code desktop app (its main process, never a page).
+    Refused when it carries a browser Origin: a web page must never be able to use a desktop pass."""
+    if len(DESKTOP_BROKER_KEY) < 32 or request.headers.get("Origin") is not None:
+        return None
+    hdr = request.headers.get("Authorization", "")
+    if not hdr.startswith("Bearer kxd1."):
+        return None
+    try:
+        _, payload, mac = hdr[7:].strip().split(".")
+        want = hmac.new(DESKTOP_BROKER_KEY.encode(), f"kryex-desktop-broker:{payload}".encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(want, mac.lower()):
+            return None
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if not isinstance(claims, dict) or float(claims.get("e") or 0) < time.time():
+            return None
+        uid, dev = str(claims.get("u") or ""), str(claims.get("d") or "")
+        if not re.fullmatch(r"[0-9a-f-]{36}", uid) or not dev:
+            return None
+        return {"uid": uid, "email": "", "via": "desktop", "device": dev[:64]}
+    except Exception:
+        return None
+
+
+def who(request: web.Request) -> dict | None:
+    """The signed-in person: the browser's session cookie, or the desktop app's pass (never both mixed)."""
+    return desktop_user(request) if request.headers.get("Authorization", "").startswith("Bearer kxd1.") else current_user(request)
 
 
 def same_origin(request: web.Request) -> bool:
@@ -439,10 +471,23 @@ async def api_events(request):
     return web.json_response({"ok": True})
 
 
+async def api_machine_wake(request):
+    """The desktop opens a cloud session: start the person's machine now (the WebSocket follows)."""
+    u = who(request)
+    if not u:
+        return json_error(401, "Signed out.")
+    if u.get("via") != "desktop" and not same_origin(request):
+        return json_error(403, "Forbidden.")
+    if (r := limited(f"user:{u['uid']}:wake", 20, 60)) is not None:
+        return r
+    prewarm(u["uid"])
+    return web.json_response({"ok": True})
+
+
 async def api_machine(request):
     """{"updated_at": seconds} -- when the person's cloud machine was last replaced by a newer image (0 = never), so the
     page can say once that anything running then was stopped and their files are kept."""
-    u = current_user(request)
+    u = who(request)
     if not u:
         return json_error(401, "Signed out.")
     try:
@@ -453,7 +498,7 @@ async def api_machine(request):
 
 
 async def api_github_repos(request):
-    u = current_user(request)
+    u = who(request)
     if not u:
         return json_error(401, "Signed out.")
     if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
@@ -462,14 +507,14 @@ async def api_github_repos(request):
 
 
 async def api_github_grants(request):
-    u = current_user(request)
+    u = who(request)
     if not u:
         return json_error(401, "Signed out.")
     if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
         return r
     if request.method == "GET":
         return await _cloud_github(u, "GET", "/web/github/b/grants")
-    if not same_origin(request):
+    if u.get("via") != "desktop" and not same_origin(request):
         return json_error(403, "Forbidden.")
     body = await read_json(request)
     if body is None:
@@ -545,8 +590,8 @@ async def api_signout(request):
 
 # ── the live connection ──────────────────────────────────────────────────────
 async def ws_relay(request: web.Request):
-    u = current_user(request)
-    if not same_origin(request):
+    u = who(request)
+    if not (u and u.get("via") == "desktop") and not same_origin(request):
         return web.Response(status=403, text="forbidden")
     # The page's own id travels as a WebSocket subprotocol ("kx-page.<id>"), not in the URL, so it never lands in
     # access logs; the handshake echoes it back.
@@ -643,6 +688,7 @@ def build_app() -> web.Application:
     app.router.add_post("/api/signout", api_signout)
     app.router.add_post("/api/events", api_events)
     app.router.add_get("/api/machine", api_machine)
+    app.router.add_post("/api/machine/wake", api_machine_wake)
     app.router.add_get("/api/github/repos", api_github_repos)
     app.router.add_get("/api/github/grants", api_github_grants)
     app.router.add_post("/api/github/grants", api_github_grants)
