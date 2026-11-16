@@ -77,10 +77,11 @@
 
   /* ── Chat and Code keep separate session lists ──────────────────────────
      Same account, same machine, two audiences: Chat is plain conversations (no project), Code is work in a GitHub
-     repo cloned under REPOS. The machine's lists include both; each tab shows only its own. */
+     repo cloned under REPOS. The sidebar's list is split by the app itself (chat-code.js, with isCodeSession below);
+     only the home page's summary is narrowed here. */
   const isCodeSession = (s) => String((s && (s.group_repo_path || s.repo_path || s.work_path)) || '').startsWith(`${REPOS}/`)
     || String((s && s.repo_path) || '') === REPOS;
-  const MODE_FILTERED = new Set(['/code/sessions/list', '/code/home/summary']);
+  const MODE_FILTERED = new Set(['/code/home/summary']);
   const modeAsked = new Map();                   // rpc id -> path whose answer is filtered for this tab
   function forThisTab(body) {
     if (!body || !Array.isArray(body.sessions)) return body;
@@ -255,6 +256,11 @@
         }
         if (/^\/account\/(signin|signin-browser|signup|oauth|verify-otp)$/.test(msg.path || '')) {
           location.href = `/signin?next=${encodeURIComponent(location.pathname)}`;
+          return;
+        }
+        // The desktop app lists the person's cloud sessions beside its own; here the sessions ARE the cloud ones.
+        if (msg.path === '/cloud/sessions') {
+          if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: true, sessions: [] } }));
           return;
         }
         if (MODE_FILTERED.has(msg.path) && msg.id) modeAsked.set(msg.id, msg.path);
@@ -646,29 +652,14 @@
     },
   };
 
-  /* ── Chat: the sidebar's "No workspace" group is simply the person's chats ── */
-  {
-    const rename = () => {
-      for (const el of document.querySelectorAll('.sess-group-name')) {
-        if (el.textContent.trim().toLowerCase() === 'no workspace') el.textContent = 'Chats';
-      }
-    };
-    document.addEventListener('DOMContentLoaded', () => {
-      const list = document.querySelector('.session-scroll');
-      if (list) new MutationObserver(rename).observe(list, { childList: true, subtree: true });
-      rename();
-    }, { once: true });
-  }
-
-  /* ── Sidebar head + session title ───────────────────────────────────────
-     The sidebar's own close button works the title bar's toggle (the app's single owner of that state). The title
-     shows only once the session has a real name: no "New session" placeholder over an empty conversation. */
+  /* ── Phones + session title ─────────────────────────────────────────────
+     On a phone the sidebar is a drawer (web.css): picking a session or tapping outside closes it. The title shows
+     only once the session has a real name: no "New session" placeholder over an empty conversation. */
   const narrow = window.matchMedia('(max-width: 760px)');
   const app = () => document.getElementById('app');
   const closeSidebar = () => { if (!app()?.classList.contains('sidebar-collapsed')) document.getElementById('toggle-sidebar')?.click(); };
   document.addEventListener('click', (e) => {
-    if (e.target.closest?.('.kxw-side-toggle')) document.getElementById('toggle-sidebar')?.click();
-    else if (narrow.matches && (e.target.closest?.('.kxw-scrim') || e.target.closest?.('.kxw-side .sess-item-main'))) {
+    if (narrow.matches && (e.target.closest?.('.kxw-scrim') || e.target.closest?.('.app-side .sess-item-main'))) {
       setTimeout(closeSidebar, 0);            // a phone: picking a session (or tapping outside) closes the drawer
     }
   });
@@ -992,54 +983,37 @@
   }
   if (MODE === 'code') initCode();
 
-  /* ── Chat <-> Code without leaving the page ─────────────────────────────
-     The tabs used to be links to /chat and /code: every switch reloaded the app, and an answer still being written
-     lost the page showing it (the machine carried on; the new page then said "still busy with another run"). Now a
-     switch keeps the page: a running session keeps running and streaming, you open a fresh (or your last) session of
-     the other kind, and each tab's sidebar shows only its own sessions. */
-  const lastConv = { chat: store.get('last-chat', ''), code: store.get('last-code', '') };
-  window.addEventListener('kryex:conv-activated', () => {
-    const cv = window.__kryexActiveConv?.();
-    if (!cv || !cv.convId || !cv.repoRoot) return;            // only a session that has really started
-    const kind = String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS ? 'code' : 'chat';
-    if (kind === MODE) { lastConv[kind] = cv.convId; store.set(`last-${kind}`, cv.convId); }
-  });
-  async function switchMode(to, push) {
-    if (to !== 'chat' && to !== 'code') return;
-    if (to === MODE) return;
-    // Remember the session open in the tab being left (running, or with anything sent), to come back to it.
-    const cur = window.__kryexActiveConv?.();
-    if (cur && cur.convId && (cur.running || cur.repoRoot || (cur.messages && cur.messages.length))) {
-      lastConv[MODE] = cur.convId;
-      store.set(`last-${MODE}`, cur.convId);
-    }
+  /* ── Chat <-> Code without leaving the page: the desktop's own implementation (chat-code.js), one design ──────
+     The tabs, the switch (a fresh session first, so a running one never moves), each tab's own list, the other tab's
+     status dot and the Activity list are all chat-code.js -- the same file the desktop app runs. This page only says
+     what Chat and Code mean here: Chat = no project; Code = a GitHub repo cloned on the cloud machine (REPOS), chosen
+     with the GitHub picker; and keeps the address (/chat or /code) in step. */
+  const isCodeConv = (cv) => !!cv?.repoRoot && (String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS);
+  try { localStorage.setItem('kryex.sidebarMode', MODE); } catch { /* private window */ }   // the address decides the tab
+  window.__kryexChatCodeHost = {
+    enabled: () => true,                                    // every web account has Chat | Code
+    isCode: (row) => isCodeSession(row),
+    isCodeConv,
+    chatWorkspace: () => NO_WORKSPACE,
+    codeWorkspace: async () => store.get('code-workspace', REPOS),
+    pickCodeWorkspace: () => { initCode(); window.__kxwOpenRepoPicker?.(); },
+    onSwitched: (to) => { if (to === 'code') { initCode(); window.__kxwCodeShown?.(); } },
+  };
+  let fromHistory = false;
+  window.addEventListener('kryex:mode', (e) => {
+    const to = e.detail?.mode;
+    if ((to !== 'chat' && to !== 'code') || to === MODE) return;
     MODE = to;
-    document.documentElement.dataset.kxMode = to;
-    window.dispatchEvent(new CustomEvent('kxw:mode', { detail: { mode: to } }));
-    if (push) history.pushState({ kxMode: to }, '', `/${to}`);
+    if (!fromHistory && location.pathname !== `/${to}`) history.pushState({ kxMode: to }, '', `/${to}`);
     document.title = 'Kryex Code';
-    // A fresh, unsent session first, so the switch below never moves a session that is running or has history.
-    window.__kryexNewSession?.();
-    const wsPath = to === "chat" ? NO_WORKSPACE : store.get("code-workspace", REPOS);
-    try { await window.__kryexSwitchWorkspace?.(wsPath); } catch { /* the list reload below still runs */ }
-    try { await window.__kryexReloadSessions?.(); } catch { /* ignore */ }
-    try { window.__kryexRenderHomeDashboard?.(); } catch { /* ignore */ }
-    // Back to the session you left in this tab (its row may take a moment to appear after the list reloads).
-    for (let i = 0; i < 10 && lastConv[to]; i++) {
-      const back = document.querySelector(`.sess-item-main[data-conv-id="${CSS.escape(lastConv[to])}"]`);
-      if (back) { back.click(); break; }
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    if (to === 'code') { initCode(); window.__kxwCodeShown?.(); } else { window.__kxwCodeHidden?.(); }
-  }
-  document.addEventListener('click', (e) => {
-    const a = e.target.closest?.('.kxw-tabs a[data-mode]');
-    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;    // a new tab still works
-    e.preventDefault();
-    switchMode(a.dataset.mode, true);
-  }, true);
-  window.addEventListener('popstate', () => switchMode(location.pathname.startsWith('/code') ? 'code' : 'chat', false));
-  window.__kxwSwitchMode = (to) => switchMode(to, true);
+    window.dispatchEvent(new CustomEvent('kxw:mode', { detail: { mode: to } }));
+    if (to === 'code') initCode(); else window.__kxwCodeHidden?.();
+  });
+  window.addEventListener('popstate', async () => {
+    fromHistory = true;
+    try { await window.__kryexSwitchMode?.(location.pathname.startsWith('/code') ? 'code' : 'chat'); } finally { fromHistory = false; }
+  });
+  window.__kxwSwitchMode = (to) => window.__kryexSwitchMode?.(to);
 
   /* ── A link to one session: /chat#session=<id> or /code#session=<id> ───
      Used by the desktop app to open a cloud session. The id stays in the fragment (never sent to a server, never in a
@@ -1081,145 +1055,7 @@
   }
 
 
-  /* ── Each tab shows only its own sessions; what is happening in the other one shows as a status ─────────
-     The app keeps a session that is running (or needs you) in the sidebar whatever the list says, so a running Code
-     session used to appear in Chat, and a click opened it there. Rows and groups of the other tab are hidden here.
-     Instead, the other tab's icon carries one dot for the most urgent thing happening in it -- needs your input
-     (amber), failed (red), running (blue, pulsing), finished since you last looked (green) -- and the sidebar shows a
-     small "Activity" line; clicking it lists every session that is running, waiting, failed or just finished, in
-     both tabs, and opens the one you pick (in its own tab). */
   {
-    const statuses = new Map();                 // convId -> { status, kind, at }
-    const kindOf = (convId) => {
-      const row = window.__kryexSessionRow?.(convId);
-      if (row) return isCodeSession(row) ? 'code' : 'chat';
-      const cv = window.__kryexActiveConv?.();
-      if (cv && cv.convId === convId && cv.repoRoot) {
-        return String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS ? 'code' : 'chat';
-      }
-      const known = statuses.get(convId);
-      return known ? known.kind : MODE;
-    };
-    const RANK = { attention: 4, error: 3, running: 2, done: 1 };
-    const LABEL = { attention: 'needs your input', error: 'failed', running: 'running', done: 'finished' };
-
-    function filterSidebar() {
-      const list = document.querySelector('.session-scroll');
-      if (!list) return;
-      for (const row of list.querySelectorAll('.sess-item[data-conv-id]')) {
-        const kind = kindOf(row.dataset.convId);
-        row.classList.toggle('kxw-other-tab', kind !== MODE);
-      }
-      for (const g of list.querySelectorAll('.sess-group')) {
-        const rows = [...g.querySelectorAll('.sess-item[data-conv-id]')];
-        g.classList.toggle('kxw-other-tab', rows.length > 0 && rows.every((r) => r.classList.contains('kxw-other-tab')));
-      }
-    }
-
-    function render() {
-      filterSidebar();
-      const other = MODE === 'chat' ? 'code' : 'chat';
-      for (const mode of ['chat', 'code']) {
-        const a = document.querySelector(`.kxw-tabs a[data-mode="${mode}"]`);
-        if (!a) continue;
-        let top = '';
-        for (const s of statuses.values()) if (s.kind === mode && (!top || RANK[s.status] > RANK[top])) top = s.status;
-        if (mode === MODE) top = '';           // the tab you're in shows its dots in its own sidebar
-        if (top) a.dataset.kxStatus = top; else delete a.dataset.kxStatus;
-        a.title = mode === 'chat' ? 'Chat' : 'Code';
-        if (top) a.title += ` — a session ${LABEL[top]}`;
-      }
-      const busy = [...statuses.values()].filter((s) => s.status !== 'done' || s.kind === other);
-      let pill = document.getElementById('kxw-activity');
-      if (!busy.length) { pill?.remove(); return; }
-      if (!pill) {
-        pill = document.createElement('button');
-        pill.type = 'button'; pill.id = 'kxw-activity'; pill.className = 'kxw-activity';
-        pill.addEventListener('click', (e) => { e.stopPropagation(); togglePanel(); });
-        const anchor = document.querySelector('.kxw-side .sidebar-search, .kxw-side .sess-filter, .kxw-side #new-session');
-        (anchor?.parentElement || document.querySelector('.kxw-side'))?.insertBefore(pill, anchor?.nextSibling || null);
-      }
-      const counts = {};
-      for (const s of busy) counts[s.status] = (counts[s.status] || 0) + 1;
-      const top = Object.keys(counts).sort((x, y) => RANK[y] - RANK[x])[0];
-      const parts = ['attention', 'error', 'running', 'done'].filter((k) => counts[k]).map((k) => `${counts[k]} ${LABEL[k]}`);
-      pill.dataset.kxStatus = top;
-      pill.innerHTML = `<span class="kxw-act-dot" aria-hidden="true"></span><span>${parts.join(' · ')}</span>`;
-      pill.title = 'Sessions that are running, waiting or just finished — click to see them';
-      if (panel) fillPanel();
-    }
-
-    let panel = null;
-    function togglePanel() {
-      if (panel) { panel.remove(); panel = null; return; }
-      panel = document.createElement('div');
-      panel.className = 'kxw-act-panel popover open';
-      panel.setAttribute('role', 'dialog');
-      panel.setAttribute('aria-label', 'Session activity');
-      document.body.appendChild(panel);
-      fillPanel();
-      const r = document.getElementById('kxw-activity')?.getBoundingClientRect();
-      if (r) { panel.style.left = `${Math.round(r.left)}px`; panel.style.top = `${Math.round(r.bottom + 6)}px`; }
-    }
-    document.addEventListener('click', (e) => { if (panel && !e.target.closest?.('.kxw-act-panel, #kxw-activity')) { panel.remove(); panel = null; } });
-    document.addEventListener('keydown', (e) => { if (panel && e.key === 'Escape') { panel.remove(); panel = null; } });
-
-    function fillPanel() {
-      const items = [...statuses.entries()].sort((a, b) => (RANK[b[1].status] - RANK[a[1].status]) || (b[1].at - a[1].at));
-      const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-      panel.innerHTML = '<div class="kxw-act-head">Activity</div>' + (items.length ? items.map(([id, s]) => {
-        const title = window.__kryexSessionRow?.(id)?.title || s.title || 'New session';
-        return `<button type="button" class="kxw-act-row" data-id="${esc(id)}" data-kx-status="${s.status}">`
-          + `<span class="kxw-act-dot" aria-hidden="true"></span><span class="kxw-act-title">${esc(title)}</span>`
-          + `<span class="kxw-act-meta">${s.kind === 'code' ? 'Code' : 'Chat'} · ${LABEL[s.status]}</span></button>`;
-      }).join('') : '<p class="kxw-act-none">Nothing running.</p>');
-      panel.querySelectorAll('.kxw-act-row').forEach((b) => b.addEventListener('click', () => openSession(b.dataset.id)));
-    }
-
-    async function openSession(convId) {
-      panel?.remove(); panel = null;
-      const s = statuses.get(convId);
-      if (s && s.kind !== MODE) await window.__kxwSwitchMode?.(s.kind);
-      for (let i = 0; i < 12; i++) {
-        const row = document.querySelector(`.sess-item-main[data-conv-id="${CSS.escape(convId)}"]`);
-        if (row) { row.click(); return; }
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    }
-
-    // Every state change the app reports (stream.js -> sessions.js) passes through here too.
-    const hook = () => {
-      const orig = window.__kryexSetSessionStatus;
-      if (typeof orig !== 'function' || orig.__kxw) return !!orig;
-      const wrapped = (convId, status) => {
-        orig(convId, status);
-        if (!convId) return;
-        if (!status || status === 'idle') statuses.delete(convId);
-        else {
-          const title = window.__kryexSessionRow?.(convId)?.title || (window.__kryexActiveConv?.()?.convId === convId ? window.__kryexActiveConv().title : '');
-          statuses.set(convId, { status, kind: kindOf(convId), at: Date.now(), title });
-        }
-        render();
-      };
-      wrapped.__kxw = true;
-      window.__kryexSetSessionStatus = wrapped;
-      return true;
-    };
-    if (!hook()) window.addEventListener('load', hook, { once: true });
-    // A finished session you have now looked at is no longer news.
-    window.addEventListener('kryex:conv-activated', () => {
-      const cv = window.__kryexActiveConv?.();
-      const s = cv && statuses.get(cv.convId);
-      if (s && s.status === 'done') { statuses.delete(cv.convId); }
-      render();
-    });
-    window.addEventListener('kxw:mode', render);
-    document.addEventListener('DOMContentLoaded', () => {
-      const list = document.querySelector('.session-scroll');
-      if (list) new MutationObserver(filterSidebar).observe(list, { childList: true, subtree: true });
-      render();
-    }, { once: true });
-
     // Search: a small icon next to "Report a problem", not a wide box in the title bar (Ctrl+K still opens it).
     const moveSearch = () => {
       const btn = document.getElementById('open-palette');

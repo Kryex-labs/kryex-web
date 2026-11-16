@@ -42,7 +42,7 @@ def main():
     m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', html)
     assert m, "no CSP in index.html"
     csp = m.group(1)
-    csp = swap(csp, " img-src 'self' data: blob: https: http:;", " img-src 'self' data: blob: https:;")
+    csp = re.sub(r" img-src [^;]*;", " img-src 'self' data: blob: https:;", csp)
     csp = re.sub(r" connect-src [^;]*;", " connect-src 'self' blob: data:;", csp)
     for bad in ("http://127.0.0.1", "http://localhost", "kryex-artifact:"):
         csp = csp.replace(f" {bad}:*", "").replace(f" {bad}", "")
@@ -60,33 +60,12 @@ def main():
                 "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
                 "<link rel=\"icon\" type=\"image/png\" href=\"assets/img/kryex-agent-mark.png\">\n"
                 f"<link rel=\"stylesheet\" href=\"web.css?v={ver('web.css')}\">\n<title>")
-    # The desktop's window controls (minimise / maximise / close) have no meaning in a browser tab. In their place: a
-    # compact Chat / Code switch that shows only while the sidebar is collapsed (web.css).
-    def switch(extra: str = "") -> str:
-        icon = lambda i: f'<svg class="ico ico-sm" aria-hidden="true"><use href="#i-{i}"/></svg>'
-        return (f'<nav class="kxw-tabs{extra}" aria-label="Chat or Code">'
-                f'<a href="/chat" data-mode="chat" title="Chat">{icon("chat")}<span>Chat</span></a>'
-                f'<a href="/code" data-mode="code" title="Code">{icon("code")}<span>Code</span></a></nav>')
+    # The desktop's window controls (minimise / maximise / close) have no meaning in a browser tab. Chat | Code, the
+    # full-height sidebar and its top row are the desktop's own now (chat-code.js, .app-side, .side-head): one design.
     wc = re.search(r'\n\s*<div class="win-controls">.*?</div>', html, re.S)
     assert wc, "no win-controls in index.html"
-    html = html.replace(wc.group(0), "\n      " + switch(" kxw-tabs-bar"), 1)
-    # The sidebar opens like claude.ai's: [collapse] Kryex, then a full-width [Chat | Code] switch written in words. Its collapse button works the
-    # title bar's own #toggle-sidebar (web-host.js), which shows only while the sidebar is collapsed (web.css).
-    brand = ('<div class="kxw-brand">'
-             '<button type="button" class="btn btn-icon kxw-side-toggle" title="Close sidebar (Ctrl+B)" '
-             'aria-label="Close sidebar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-panel-left"/></svg></button>'
-             '<a class="kxw-logo" href="/chat" aria-label="Kryex Labs">'
-             '<img src="assets/img/kryex-agent-mark.png" alt="" width="22" height="22"><span>Kryex</span></a>'
-             '</div>' + switch(" kxw-tabs-wide"))
-    html = swap(html, '<div class="sidebar-top">', '<div class="sidebar-top">\n        ' + brand)
-    # Full-height sidebar (claude.ai): the sidebar and its resize handle leave .main and sit beside the title bar, in
-    # their own grid column (web.css lays .app out as  side | titlebar / side | main).
-    side = re.search(r'\n\s*<nav class="sidebar">.*?</nav>\s*<div class="sidebar-resizer" id="sidebar-resizer"></div>',
-                     html, re.S)
-    assert side, "sidebar + resizer not found together in index.html"
-    html = html.replace(side.group(0), "", 1)
-    html = swap(html, '<header class="titlebar">',
-                '<div class="kxw-side">\n      ' + side.group(0).strip() + '\n    </div>\n    <header class="titlebar">')
+    html = html.replace(wc.group(0), "", 1)
+    assert '<div class="side-head">' in html and 'js/chat-code.js' in html, "upstream without .side-head / chat-code.js"
     (OUT / "index.html").write_text(html, encoding="utf-8")
 
     artifact_patch.patch(OUT)
