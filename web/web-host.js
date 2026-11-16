@@ -1250,17 +1250,30 @@
         list.innerHTML = '<p class="kxw-pc-none">No computers yet. When you open a cloud session from Kryex Code on a computer, it asks here first.</p>';
         return;
       }
-      list.innerHTML = items.map((c) => {
-        const asking = c.status !== 'allowed';
+      const group = (title, rows) => rows.length ? `<h3 class="kxw-pc-sec">${title}</h3>` + rows.join('') : '';
+      const row = (c) => {
         const name = c.name || 'A computer';
-        const meta = [c.platform, c.last_ip && `last from ${c.last_ip}`,
-          asking ? `asked ${when(c.requested_at)}` : (c.last_used_at ? `last used ${when(c.last_used_at)}` : `allowed ${when(c.allowed_at)}`)]
-          .filter(Boolean).join(' · ');
-        return `<div class="kxw-pc-row${asking ? ' asking' : ''}"><div class="kxw-pc-info"><b>${esc(name)}</b>`
-          + `<span>${esc(meta)}</span>${asking ? '<em>Asking to open your cloud machine</em>' : ''}</div>`
-          + (asking ? `<button type="button" class="btn btn-primary" data-allow="${esc(c.device_id)}">Allow</button>` : '')
-          + `<button type="button" class="btn btn-outline" data-remove="${esc(c.device_id)}">${asking ? 'Deny' : 'Remove'}</button></div>`;
-      }).join('');
+        const where = [c.last_ip, c.place].filter(Boolean).join(', ');
+        const meta = [c.platform, where && `from ${where}`, `first seen ${when(c.requested_at)}`].filter(Boolean).join(' · ');
+        if (c.status === 'requested') {
+          return `<div class="kxw-pc-row asking"><div class="kxw-pc-info"><b>${esc(name)}</b><span>${esc(meta)}</span>`
+            + '<em>Only allow a computer you just signed in on yourself. If you didn’t, someone has your password: deny it and change your password.</em></div>'
+            + `<button type="button" class="btn btn-outline" data-remove="${esc(c.device_id)}" data-focus>Deny</button>`
+            + `<button type="button" class="btn btn-primary" data-allow="${esc(c.device_id)}">Allow</button></div>`;
+        }
+        if (c.status === 'allowed') {
+          const used = c.last_used_at ? `last used ${when(c.last_used_at)}` : `allowed ${when(c.allowed_at)}`;
+          return `<div class="kxw-pc-row"><div class="kxw-pc-info"><b>${esc(name)}</b><span>${esc([meta, used].join(' · '))}</span></div>`
+            + `<button type="button" class="btn btn-outline" data-remove="${esc(c.device_id)}">Remove</button></div>`;
+        }
+        return `<div class="kxw-pc-row denied"><div class="kxw-pc-info"><b>${esc(name)}</b><span>${esc(meta)}</span>`
+          + '<em class="kxw-pc-denied">Denied: it can’t open your cloud machine</em></div>'
+          + `<button type="button" class="btn btn-outline" data-allow="${esc(c.device_id)}">Allow</button></div>`;
+      };
+      list.innerHTML = group('Asking to open your cloud machine', items.filter((c) => c.status === 'requested').map(row))
+        + group('Allowed', items.filter((c) => c.status === 'allowed').map(row))
+        + group('Denied', items.filter((c) => c.status === 'denied').map(row));
+      setTimeout(() => list.querySelector('[data-focus]')?.focus(), 0);   // Deny, not Allow, is the default
       list.querySelectorAll('[data-allow]').forEach((b) => b.addEventListener('click', async () => {
         b.disabled = true;
         try { await setAllowed(b.dataset.allow, true); } catch (e) { banner(e.message); setTimeout(() => banner(''), 3000); }

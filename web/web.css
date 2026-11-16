@@ -142,6 +142,10 @@ html[data-kx-mode="chat"] #toggle-changes { display: none !important; }
 .kxw-pc-info span { font: 400 12px/1.4 Inter, system-ui, sans-serif; color: var(--text-3, #9a9a9a); }
 .kxw-pc-info em { font: 500 12px/1.4 Inter, system-ui, sans-serif; font-style: normal; color: var(--warn, #e5a50a); }
 .kxw-pc-none { margin: 4px 2px; color: var(--text-3, #9a9a9a); font-size: 13px; }
+.kxw-pc-sec { margin: 8px 2px 2px; color: var(--text-3, #9a9a9a); font: 600 11.5px/1 Inter, system-ui, sans-serif;
+  text-transform: uppercase; letter-spacing: .06em; }
+.kxw-pc-row.denied { opacity: .75; }
+.kxw-pc-info em.kxw-pc-denied { color: var(--text-3, #9a9a9a); }
 
 /* Attach on the web: files and photos upload to the cloud machine; folders come from GitHub in the Code tab. */
 #att-menu .pop-item[data-act="folder"] { display: none !important; }
