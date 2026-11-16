@@ -976,6 +976,29 @@
   window.addEventListener('popstate', () => switchMode(location.pathname.startsWith('/code') ? 'code' : 'chat', false));
   window.__kxwSwitchMode = (to) => switchMode(to, true);
 
+  /* ── The message box's hint in the chosen language ──────────────────────
+     The app keeps its English hint from startup and puts it back whenever a session opens (stream.js
+     DEFAULT_PLACEHOLDER), over the translation. Whenever it shows that English default in another language, the
+     translated hint goes back in. (A suggested follow-up, which is different text, is left alone.) */
+  {
+    const fixHint = () => {
+      const ta = document.getElementById('composer-input');
+      const i18n = window.__kryexI18n;
+      if (!ta || !i18n || i18n.lang() === i18n.DEFAULT || !i18n.has('cp.placeholder')) return;
+      if (ta.placeholder === 'Describe a task, / for attachment…') ta.placeholder = i18n.t('cp.placeholder');
+    };
+    const watch = () => {
+      const ta = document.getElementById('composer-input');
+      if (!ta) return;
+      new MutationObserver(fixHint).observe(ta, { attributes: true, attributeFilter: ['placeholder'] });
+      fixHint();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
+    else watch();
+    window.addEventListener('kryex:locale-ready', fixHint);
+    window.addEventListener('kryex:locale-changed', fixHint);
+  }
+
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [
     ['#toggle-browser', 'The built-in browser is in the Code tab.', () => MODE !== 'code'],

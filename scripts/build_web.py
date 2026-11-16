@@ -36,9 +36,7 @@ def main():
     if OUT.exists():
         shutil.rmtree(OUT)
     shutil.copytree(SRC, OUT)
-    for loc in (OUT / "locales").glob("*.js"):
-        if loc.name != "en-US.js":
-            loc.unlink()
+    # Every interface language ships (each is loaded only when chosen: prototype/js/i18n.js).
 
     html = (OUT / "index.html").read_text(encoding="utf-8")
     m = re.search(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', html)

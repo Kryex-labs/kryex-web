@@ -72,13 +72,12 @@ html[data-kx-mode="code"] .kxw-tabs a[data-mode="code"] {
 }
 
 /* ── Only controls that work in a browser ──────────────────────────────────────────────────────────
-   The desktop app's native menu, folder picking, the built-in terminal and browser, voice, auto-update and the
-   language list (only English ships on the web) need the desktop app: hidden here rather than shown dead. */
+   The desktop app's native menu, folder picking, voice and auto-update need the desktop app: hidden here rather
+   than shown dead. */
 #app-menu-btn,
 #ws-badge,
 #mic-btn,
 #menu-check-updates,
-#menu-language,
 .composer-bar > .btn.btn-icon:first-child,
 .home-sec:has(> .home-nudge) { display: none !important; }   /* "No workspace selected. Pick a workspace" */
 
