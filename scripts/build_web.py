@@ -65,19 +65,19 @@ def main():
     def switch(extra: str = "") -> str:
         icon = lambda i: f'<svg class="ico ico-sm" aria-hidden="true"><use href="#i-{i}"/></svg>'
         return (f'<nav class="kxw-tabs{extra}" aria-label="Chat or Code">'
-                f'<a href="/chat" data-mode="chat" title="Chat" aria-label="Chat">{icon("chat")}</a>'
-                f'<a href="/code" data-mode="code" title="Code" aria-label="Code">{icon("code")}</a></nav>')
+                f'<a href="/chat" data-mode="chat" title="Chat">{icon("chat")}<span>Chat</span></a>'
+                f'<a href="/code" data-mode="code" title="Code">{icon("code")}<span>Code</span></a></nav>')
     wc = re.search(r'\n\s*<div class="win-controls">.*?</div>', html, re.S)
     assert wc, "no win-controls in index.html"
     html = html.replace(wc.group(0), "\n      " + switch(" kxw-tabs-bar"), 1)
-    # The sidebar opens like claude.ai's: [collapse] Kryex ............ [chat][code]. Its collapse button works the
+    # The sidebar opens like claude.ai's: [collapse] Kryex, then a full-width [Chat | Code] switch written in words. Its collapse button works the
     # title bar's own #toggle-sidebar (web-host.js), which shows only while the sidebar is collapsed (web.css).
     brand = ('<div class="kxw-brand">'
              '<button type="button" class="btn btn-icon kxw-side-toggle" title="Close sidebar (Ctrl+B)" '
              'aria-label="Close sidebar"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-panel-left"/></svg></button>'
              '<a class="kxw-logo" href="/chat" aria-label="Kryex Labs">'
              '<img src="assets/img/kryex-agent-mark.png" alt="" width="22" height="22"><span>Kryex</span></a>'
-             + switch() + '</div>')
+             '</div>' + switch(" kxw-tabs-wide"))
     html = swap(html, '<div class="sidebar-top">', '<div class="sidebar-top">\n        ' + brand)
     # Full-height sidebar (claude.ai): the sidebar and its resize handle leave .main and sit beside the title bar, in
     # their own grid column (web.css lays .app out as  side | titlebar / side | main).

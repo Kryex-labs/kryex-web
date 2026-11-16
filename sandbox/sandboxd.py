@@ -411,6 +411,8 @@ async def kxweb(client: "Client", obj: dict):
             status, out = await kxbrowser.handle(browser, path, body)
         elif path == "/kxweb/github/clone" and isinstance(body, dict):
             status, out = await kxgit.clone(str(body.get("full_name") or ""))
+        elif path == "/kxweb/github/local":
+            status, out = 200, {"repos": await asyncio.to_thread(_local_repos)}
         elif path.startswith("/kxweb/upload/") and isinstance(body, dict):
             status, out = await asyncio.to_thread(kxfiles.handle, path, body)
         elif path.startswith("/kxweb/term/") and isinstance(body, dict):
@@ -421,6 +423,25 @@ async def kxweb(client: "Client", obj: dict):
         status, out = 500, {"error": type(e).__name__}
     if rid is not None:
         client.push(json.dumps({"id": rid, "type": "response", "status": status, "body": out}))
+
+
+def _local_repos() -> list:
+    """Repos already cloned on this machine (/data/workspace/<owner>/<repo> with a .git), most recently used first --
+    so coming back to the Code tab reopens the last one instead of asking (and cloning) again."""
+    root = os.path.join(DATA_DIR, "workspace")
+    out = []
+    try:
+        for owner in os.listdir(root):
+            od = os.path.join(root, owner)
+            if owner.startswith(".") or not os.path.isdir(od) or os.path.islink(od):
+                continue
+            for name in os.listdir(od):
+                rd = os.path.join(od, name)
+                if os.path.isdir(os.path.join(rd, ".git")) and not os.path.islink(rd):
+                    out.append({"full_name": f"{owner}/{name}", "path": rd, "used": os.path.getmtime(rd)})
+    except OSError:
+        pass
+    return sorted(out, key=lambda r: -r["used"])
 
 
 def _browser_push(event: dict):

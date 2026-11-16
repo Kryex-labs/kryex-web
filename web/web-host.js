@@ -725,11 +725,15 @@
       el.title = shown ? `Working in ${shown}. Click to switch repo` : 'Connect GitHub and choose a repo';
       el.classList.toggle('kxw-repo-empty', !shown);
     }
-    window.addEventListener('kxw:workspace', (e) => { shown = repoOf(e.detail.path); chip(); });
+    window.addEventListener('kxw:workspace', (e) => {
+      if (MODE !== 'code') return;                    // Chat's "no workspace" doesn't forget the Code tab's repo
+      shown = repoOf(e.detail.path); chip();
+      if (shown) store.set('last-repo', shown);
+    });
     window.addEventListener('kryex:conv-activated', () => {
       const cv = window.__kryexActiveConv?.();
       const r = repoOf(cv?.repoRoot || '');
-      if (r) { shown = r; chip(); }
+      if (r && MODE === 'code') { shown = r; chip(); store.set('last-repo', r); }
     });
 
     // What happened in the GitHub steps goes to the broker's log (broker/app.py /api/events): event names and short
@@ -959,13 +963,29 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRequests(); });
 
     window.__kxwOpenRepoPicker = openPicker;
-    window.__kxwCodeShown = () => { chip(); if (!shown && !dlg && ready && !fromSnapshot) openPicker(); };
+    window.__kxwCodeShown = () => { chip(); resumeOrPick(); };
+    // Coming back to Code: the repo you used last is simply there (it is already on the machine: nothing is cloned
+    // again). The picker opens by itself only the first time, when no repo has been cloned yet; the chip opens it
+    // any time.
+    async function resumeOrPick() {
+      if (shown || dlg || MODE !== 'code' || !ready || fromSnapshot) return;
+      let local = [];
+      try { const r = await rpc('/kxweb/github/local', {}); local = (r.body && r.body.repos) || []; } catch { /* the picker below */ }
+      if (shown || dlg || MODE !== 'code') return;
+      const last = store.get('last-repo', '');
+      const pick = local.find((x) => x.full_name === last) || local[0];
+      if (!pick) { openPicker(); return; }
+      const cv = window.__kryexActiveConv?.();
+      if (!cv || !cv.repoRoot) await window.__kryexSwitchWorkspace?.(pick.path);   // an unsent session follows it
+      else window.kryex.workspace.set(pick.path);                                   // never move a session with history
+      shown = pick.full_name; chip(); store.set('last-repo', shown);
+    }
     window.__kxwCodeHidden = () => { if (!shown) close(); };
     window.__kxwCodeRepo = () => shown;
     // First thing in the Code tab: no repo yet -> connect GitHub / pick one (once the real machine is ready).
     window.addEventListener('kryex:backend-ready', () => {
       chip();
-      if (!shown && !fromSnapshot && MODE === 'code') setTimeout(() => { if (!shown && !dlg && MODE === 'code') openPicker(); }, 400);
+      if (!shown && !fromSnapshot && MODE === 'code') setTimeout(() => resumeOrPick(), 400);
     });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', chip, { once: true });
     else chip();
