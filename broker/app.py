@@ -54,7 +54,7 @@ DEV_SKIP_SIGNIN_TO_MACHINE = (not PROD) and os.environ.get("DEV_SKIP_ADOPT") == 
 
 MAX_JSON = 8 * 1024
 MAX_FRAME = 16 * 1024 * 1024
-WS_PER_USER = 4
+WS_PER_USER = 8                                  # browser tabs + the desktop app (one connection each); the machine allows 8
 EMAIL_RE = re.compile(r"^[^\s@<>\"'(),;:\\]+@[^\s@<>\"'(),;:\\]+\.[^\s@<>\"'(),;:\\]+$")
 STATIC_PREFIXES = ("/js/", "/css/", "/assets/", "/locales/", "/vendor/", "/artifact-kit/")
 
@@ -704,8 +704,8 @@ async def ws_relay(request: web.Request):
         return ws
     # A desktop must be one the person allowed from their browser (checked now, audited, and every 20 s after).
     if u.get("via") == "desktop" and not await desktop_allowed(u, "connect", client_ip(request)):
-        await ws.close(code=4403, message=b"This computer isn't allowed to open your Kryex cloud machine. "
-                                          b"Allow it in app.kryexlabs.com, Settings, Allowed computers.")
+        await ws.close(code=4403, message=b"This computer was removed from your Kryex cloud machine. "
+                                          b"Allow it again at app.kryexlabs.com, Settings, Allowed computers.")
         return ws
     open_ws[uid] = open_ws.get(uid, 0) + 1
     try:
@@ -722,17 +722,21 @@ async def ws_relay(request: web.Request):
             return ws
         desktop = u.get("via") == "desktop"
         relay_task = asyncio.create_task(relay(ws, endpoint, page_proto[len("kx-page."):] if page_proto else ""))
+        watch = None
         if desktop:
             key = (uid, u.get("device", ""))
             desktop_sockets.setdefault(key, {})[ws] = relay_task
-            # Free models on the cloud machine stay tied to the person's BROWSER: a desktop never reports presence.
-            presence = asyncio.create_task(watch_desktop(ws, u, relay_task))
-        else:
-            presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
+            watch = asyncio.create_task(watch_desktop(ws, u, relay_task))
+        # The person is HERE -- in their browser or in Kryex Code desktop (signed in on that computer; its pass was
+        # minted only from an accepted network): Kryex's free models work on the cloud machine either way, like the
+        # web (2026-11-16: cloud sessions open inside the desktop app over this connection).
+        presence = asyncio.create_task(keep_presence(uid, endpoint.device_id, presence_ip(request)))
         try:
             await relay_task
         finally:
             presence.cancel()
+            if watch:
+                watch.cancel()
             if desktop:
                 desktop_sockets.get((uid, u.get("device", "")), {}).pop(ws, None)
 

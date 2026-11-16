@@ -7,7 +7,7 @@
   DT3 refused when the request carries a browser Origin (a web page must never use a desktop pass)
   DT4 who(): a pass is used only when the request carries one; otherwise the cookie as before (never mixed)
   DT6 a pass together with a session cookie -> nobody (refused)
-  DT7 desktop /ws: not allowed -> closed 4403; allowed -> open, and NEVER reports browser presence; removed (re-check
+  DT7 desktop /ws: not allowed -> closed 4403; allowed -> open and reports presence (like a browser); removed (re-check
       says no) -> closed; the browser's Remove drops it at once; a pass can't change Allowed computers
   DT5 routes: /api/machine/wake needs the pass or the cookie (+ same origin); /ws without the pass and without the
       same origin -> 403; /api/github/grants POST with a pass needs no Origin, with a cookie still does
@@ -132,7 +132,7 @@ async def ws_flow():
     w2 = await c.ws_connect("/ws", headers=hdr)
     await asyncio.sleep(0.8)
     open_ok = not w2.closed
-    check("DT7b allowed -> open; connect checked; no browser presence", open_ok and "connect" in events and not presence, (open_ok, events, presence))
+    check("DT7b allowed -> open; connect checked; the person counts as present (free models work, like the web)", open_ok and "connect" in events and len(presence) >= 1, (open_ok, events, presence))
     allowed["v"] = False
     m2 = await w2.receive(timeout=5)
     check("DT7c removed (re-check says no) -> closed 4403", w2.close_code == 4403, (m2.type, w2.close_code))
