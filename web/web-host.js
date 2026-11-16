@@ -1041,6 +1041,22 @@
   window.addEventListener('popstate', () => switchMode(location.pathname.startsWith('/code') ? 'code' : 'chat', false));
   window.__kxwSwitchMode = (to) => switchMode(to, true);
 
+  /* ── A link to one session: /chat#session=<id> or /code#session=<id> ───
+     Used by the desktop app to open a cloud session. The id stays in the fragment (never sent to a server, never in a
+     log), only a plain id is accepted, and the fragment is cleared once read. An unknown id just leaves the tab open. */
+  const openFromLink = async () => {
+    const m = /^#session=([A-Za-z0-9_-]{1,80})$/.exec(location.hash);
+    if (!m) return;
+    history.replaceState(history.state, '', location.pathname);
+    for (let i = 0; i < 40; i++) {                         // the session list may still be loading
+      const row = document.querySelector(`.sess-item-main[data-conv-id="${CSS.escape(m[1])}"]`);
+      if (row) { row.click(); return; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
+  window.addEventListener('load', () => setTimeout(openFromLink, 300), { once: true });
+  window.addEventListener('hashchange', openFromLink);
+
   /* ── The message box's hint in the chosen language ──────────────────────
      The app keeps its English hint from startup and puts it back whenever a session opens (stream.js
      DEFAULT_PLACEHOLDER), over the translation. Whenever it shows that English default in another language, the
