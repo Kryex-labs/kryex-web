@@ -106,7 +106,8 @@
     if (SNAP_KEY) store.set(SNAP_KEY, snap);
   }
   function forgetAll() {
-    try { Object.keys(localStorage).filter((k) => k.startsWith(STORE + 'snap:') || k === STORE + 'chat-asks' || k === STORE + 'chat-picks').forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+    try { Object.keys(localStorage).filter((k) => k.startsWith(STORE + 'snap:')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+    try { window.__kryexChatStartForget?.(); } catch { /* ignore */ }   // Chat's asked-before / picks (chat-start.js)
   }
 
   const stats = { delivered: 0, heldMax: 0, early: 0, readyIn: 0, sent: 0, opens: 0, closes: [], fromSnapshot: 0 };
@@ -1031,6 +1032,8 @@
       window.__kxwOpenRepoPicker?.();
     },
     onSwitched: (to) => { if (to === 'code') { initCode(); window.__kxwCodeShown?.(); } },
+    // A chat runs in Auto on the web (the cloud machine is isolated); where the org forbids Auto, the person's own mode.
+    chatPermMode: (chosen) => ((window.__kryexModeAllowed?.('auto') ?? true) ? 'auto' : chosen),
   };
   let fromHistory = false;
   window.addEventListener('kryex:mode', (e) => {
@@ -1086,403 +1089,16 @@
   window.addEventListener('load', () => setTimeout(openFromLink, 300), { once: true });
   window.addEventListener('hashchange', openFromLink);
 
-  /* ── Chat: a clean start ─────────────────────────────────────────────────
-     A new chat opens on a quiet page: the greeting, the message box in the middle, and a few ways to start. No
-     dashboard, no token meter and no permission picker (those are Code's). Once the first message is sent, the page is
-     the conversation with the box at the bottom, as before. Code keeps its own start page. The sidebar's "Kryex" opens
-     a new chat.
-     Each way to start (Write, Learn, Plan, Brainstorm) opens a short list of ready prompts that fill the box (nothing
-     is sent until the person sends it). The list is personal: what they asked before in a new chat, in that kind, comes
-     first ("Asked before"), and the prompts they pick most rise to the top. That history stays in this browser only and
-     is cleared on sign-out. */
-  {
-    const KINDS = [
-      { id: 'write', ico: 'pencil', label: 'Write', match: /\b(write|draft|rewrite|email|letter|post|essay|caption|reply)\b/i,
-        prompts: ['Write a short, friendly email to ', 'Help me write a LinkedIn post about ',
-          'Rewrite this so it reads clearer and more professional:\n\n', 'Draft a cover letter for the role of ',
-          'Write a short product description for '] },
-      { id: 'learn', ico: 'bulb', label: 'Learn', match: /\b(explain|what is|what are|how does|how do|why|teach|understand|difference)\b/i,
-        prompts: ['Explain this simply, like I’m new to it: ', 'What’s the difference between ', 'Teach me the basics of ',
-          'Help me understand this error message:\n\n', 'Summarize the key ideas of '] },
-      { id: 'plan', ico: 'list', label: 'Plan', match: /\b(plan|schedule|roadmap|steps|prepare|organi[sz]e|itinerary)\b/i,
-        prompts: ['Help me plan my week. Here’s what I need to get done: ', 'Make a step-by-step plan to ', 'Plan a trip to ',
-          'Break this project into small tasks: ', 'Help me prepare for an interview for '] },
-      { id: 'ideas', ico: 'spark', label: 'Brainstorm', match: /\b(ideas?|brainstorm|names?|suggest|ways to|angles?)\b/i,
-        prompts: ['Give me 10 name ideas for ', 'Brainstorm ways to ', 'Give me ideas for a weekend project with ',
-          'Suggest gift ideas for ', 'What are some fresh angles for a talk about '] },
-    ];
-    const ASKS = 'chat-asks', PICKS = 'chat-picks';           // this browser only (store: kryex-web:...); cleared on sign-out
-    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const fill = (text) => {
-      const ta = document.getElementById('composer-input');
-      if (!ta) return;
-      ta.value = text;
-      ta.dispatchEvent(new Event('input', { bubbles: true }));
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
-    };
-    const itemsFor = (k) => {
-      const picks = store.get(PICKS, {}) || {};
-      const asked = (store.get(ASKS, []) || []).filter((t) => k.match.test(t) && !k.prompts.includes(t)).slice(0, 2);
-      const ranked = k.prompts.map((t, i) => [t, i]).sort((x, y) => ((picks[y[0]] || 0) - (picks[x[0]] || 0)) || (x[1] - y[1]))
-        .map(([t]) => t);
-      return { asked, ranked };
-    };
-    let menu = null;
-    const closeMenu = () => {
-      menu?.remove(); menu = null;
-      document.querySelectorAll('.kxw-starter[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
-    };
-    const openMenu = (btn, k) => {
-      const was = btn.getAttribute('aria-expanded') === 'true';
-      closeMenu();
-      if (was) return;
-      const { asked, ranked } = itemsFor(k);
-      const row = (t, cls = '') => `<button type="button" class="kxw-sm-item${cls}" role="menuitem" data-t="${esc(t)}">${esc(t.replace(/\s+/g, ' ').trim())}</button>`;
-      menu = document.createElement('div');
-      menu.className = 'kxw-starter-menu';
-      menu.setAttribute('role', 'menu');
-      menu.setAttribute('aria-label', k.label);
-      menu.innerHTML = (asked.length ? `<div class="kxw-sm-head">Asked before</div>${asked.map((t) => row(t, ' kxw-sm-own')).join('')}<div class="kxw-sm-sep"></div>` : '')
-        + ranked.map((t) => row(t)).join('');
-      menu.addEventListener('click', (e) => {
-        const it = e.target.closest('.kxw-sm-item');
-        if (!it) return;
-        const t = it.dataset.t;
-        if (!it.classList.contains('kxw-sm-own')) {
-          const picks = store.get(PICKS, {}) || {};
-          picks[t] = (picks[t] || 0) + 1;
-          store.set(PICKS, picks);
-        }
-        closeMenu();
-        fill(t);
-      });
-      menu.addEventListener('keydown', (e) => {
-        const items = [...menu.querySelectorAll('.kxw-sm-item')];
-        const i = items.indexOf(document.activeElement);
-        if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
-        else if (e.key === 'Escape') { e.preventDefault(); closeMenu(); btn.focus(); }
-      });
-      btn.setAttribute('aria-expanded', 'true');
-      document.querySelector('.kxw-starters').appendChild(menu);
-      menu.querySelector('.kxw-sm-item')?.focus({ preventScroll: true });
-    };
-    document.addEventListener('click', (e) => { if (menu && !e.target.closest?.('.kxw-starter-menu, .kxw-starter')) closeMenu(); });
-    let starters = null;
-    const mountStarters = () => {
-      if (starters || !document.querySelector('.composer-wrap')) return;
-      starters = document.createElement('div');
-      starters.className = 'kxw-starters';
-      starters.innerHTML = KINDS.map((k, i) => `<button type="button" class="kxw-starter" data-i="${i}" aria-haspopup="menu" aria-expanded="false">`
-        + `<svg class="ico ico-sm" aria-hidden="true"><use href="#i-${k.ico}"/></svg><span>${k.label}</span></button>`).join('')
-        + '<button type="button" class="kxw-starter" data-code="1" title="Work on a GitHub repo in Code"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-code"/></svg><span>Code</span></button>';
-      starters.addEventListener('click', (e) => {
-        const b = e.target.closest('.kxw-starter');
-        if (!b) return;
-        if (b.dataset.code) { closeMenu(); window.__kryexSwitchMode?.('code'); return; }
-        openMenu(b, KINDS[+b.dataset.i]);
-      });
-      document.querySelector('.composer-wrap').after(starters);
-    };
-    // What the person asks first in a new chat, remembered (in this browser) to offer it again under its kind.
-    const rememberAsk = () => {
-      if (!document.documentElement.classList.contains('kxw-chat-start')) return;
-      const t = (document.getElementById('composer-input')?.value || '').trim();
-      if (t.length < 8) return;
-      const keep = t.length > 160 ? `${t.slice(0, 157)}…` : t;
-      const list = (store.get(ASKS, []) || []).filter((x) => x !== keep);
-      list.unshift(keep);
-      store.set(ASKS, list.slice(0, 30));
-    };
-    document.addEventListener('keydown', (e) => {
-      if (e.target?.id === 'composer-input' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) rememberAsk();
-    }, true);
-    document.addEventListener('click', (e) => { if (e.target.closest?.('#send-btn')) rememberAsk(); }, true);
-    // Chat has no permission picker: a chat always runs in Auto -- no stops for ordinary work (answers, edits and safe
-    // commands in the chat's own private folder), while anything risky still asks (deleting data, sending data off the
-    // machine, Kryex's own sign-in data, reaching outside the chat's folder; code_agent.py _needs_approval). Where an
-    // organization's policy doesn't allow Auto, the chat keeps the mode it would have had.
-    const chatPermMode = () => {
-      const orig = window.__kryexPermMode;
-      if (typeof orig !== 'function' || orig.__kxwChat) return;
-      const wrapped = () => {
-        const cv = window.__kryexActiveConv?.();
-        if (MODE === 'chat' && !isCodeConv(cv) && (window.__kryexModeAllowed?.('auto') ?? true)) return 'auto';
-        return orig();
-      };
-      wrapped.__kxwChat = true;
-      window.__kryexPermMode = wrapped;
-    };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', chatPermMode, { once: true });
-    else chatPermMode();
-    let queued = false;
-    const sync = () => {
-      queued = false;
-      mountStarters();
-      const empty = !!document.querySelector('#stream .empty-state.home-dash-mode');
-      document.documentElement.classList.toggle('kxw-chat-start', MODE === 'chat' && empty);
-      if (!(MODE === 'chat' && empty)) closeMenu();
-    };
-    const soon = () => { if (!queued) { queued = true; requestAnimationFrame(sync); } };
-    const watch = () => {
-      const stream = document.getElementById('stream');
-      if (stream) new MutationObserver(soon).observe(stream, { childList: true, subtree: true });
-      sync();
-    };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
-    else watch();
-    window.addEventListener('kxw:mode', soon);
-    window.addEventListener('kryex:conv-activated', soon);
-    // "Kryex" in the sidebar: a new chat, in this page (a reload would cut off an answer being written).
-    document.addEventListener('click', (e) => {
-      const a = e.target.closest?.('.kxw-brand');
-      if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
-      e.preventDefault();
-      if (MODE !== 'chat') window.__kryexSwitchMode?.('chat');
-      else document.getElementById('new-session-btn')?.click();
-    });
-  }
-
-  /* ── Chat: files are files ──────────────────────────────────────────────
-     In Code a written file is a change to review (diff, Undo, Review). In Chat it is something Kryex made for the
-     person, so it shows like one: a card under the answer (name, kind, Download) and a panel beside the chat that
-     opens by itself when Kryex writes a file while you watch (a phone opens it only when you tap the card). The panel
-     shows the file with line numbers and highlighting: Copy, Download, Share as artifact (the same artifact sharing,
-     with the organization's policy), wider, close. Every file of the chat can be picked in the panel. */
-  {
-    const WROTE = /^(wrote|created|edited|updated|saved)\b/i;
-    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const base = (p) => String(p).split(/[\\/]/).pop();
-    const extOf = (p) => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(base(p)); return m ? m[1].toUpperCase() : 'FILE'; };
-    const phone = () => window.matchMedia('(max-width: 760px)').matches;
-    const rpc = (path, body) => window.__rpc('POST', path, body || {});
-    const activeRoot = () => String(window.__kryexActiveConv?.()?.repoRoot || window.__kryexWorkspacePath || '');
-
-    // The files a cell's tools wrote: [{path, root}] in order, once each.
-    const filesOf = (cell) => {
-      const out = [], seen = new Set();
-      for (const row of cell.querySelectorAll('.tool-row')) {
-        const verb = row.querySelector('.t-verb')?.textContent.trim() || '';
-        const t = row.querySelector('.t-path[data-open-path]');
-        if (!t || !WROTE.test(verb)) continue;
-        const path = t.dataset.openPath;
-        if (!path || seen.has(path)) continue;
-        seen.add(path);
-        out.push({ path, root: t.dataset.repoRoot || '' });
-      }
-      return out;
-    };
-    const allFiles = () => {
-      const out = [], seen = new Set();
-      for (const cell of document.querySelectorAll('#stream .cell-assistant')) {
-        for (const f of filesOf(cell)) if (!seen.has(f.path)) { seen.add(f.path); out.push(f); }
-      }
-      return out;
-    };
-
-    /* the panel */
-    let panel = null, shown = null, shownText = '';
-    const buildPanel = () => {
-      if (panel) return panel;
-      const main = document.querySelector('.main');
-      if (!main) return null;
-      panel = document.createElement('aside');
-      panel.className = 'kxw-fpanel';
-      panel.hidden = true;
-      panel.setAttribute('aria-label', 'File');
-      panel.innerHTML = `<header class="kxw-fp-head">
-          <button type="button" class="kxw-fp-btn kxw-fp-back" data-fp="close" aria-label="Back to the chat"><svg class="ico ico-sm"><use href="#i-arrow-left"/></svg></button>
-          <span class="kxw-fp-ico"></span>
-          <button type="button" class="kxw-fp-title" data-fp="pick" aria-haspopup="menu"><b class="kxw-fp-name"></b><span class="kxw-fp-type"></span><svg class="ico ico-xs kxw-fp-pickchev"><use href="#i-chevron-down"/></svg></button>
-          <span class="kxw-fp-fill"></span>
-          <span class="kxw-fp-split"><button type="button" class="kxw-fp-btn kxw-fp-copy" data-fp="copy">Copy</button><button type="button" class="kxw-fp-btn kxw-fp-more" data-fp="more" aria-haspopup="menu" aria-label="More: download or share"><svg class="ico ico-xs"><use href="#i-chevron-down"/></svg></button></span>
-          <button type="button" class="kxw-fp-btn kxw-fp-wide" data-fp="wide" aria-label="Wider" title="Wider"><svg class="ico ico-sm"><use href="#i-expand"/></svg></button>
-          <button type="button" class="kxw-fp-btn kxw-fp-x" data-fp="close" aria-label="Close" title="Close"><svg class="ico ico-sm"><use href="#i-x"/></svg></button>
-        </header>
-        <div class="kxw-fp-body"><div class="kxw-fp-msg">Opening…</div></div>`;
-      main.appendChild(panel);
-      panel.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-fp]');
-        if (!b) return;
-        const act = b.dataset.fp;
-        if (act === 'close') closePanel();
-        else if (act === 'wide') panel.classList.toggle('wide');
-        else if (act === 'copy') copyFile(b);
-        else if (act === 'more') menu(b, [['Download as ' + extOf(shown.path), downloadFile], ['Share as artifact', shareFile]]);
-        else if (act === 'pick') {
-          const files = allFiles();
-          if (files.length > 1) menu(b, files.map((f) => [base(f.path), () => openFile(f)]), true);
-        }
-      });
-      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel && !panel.hidden && !document.querySelector('.kxw-fp-menu')) closePanel(); });
-      return panel;
-    };
-    let menuEl = null;
-    const closeMenu = () => { menuEl?.remove(); menuEl = null; };
-    const menu = (anchor, items, left) => {
-      closeMenu();
-      menuEl = document.createElement('div');
-      menuEl.className = 'kxw-fp-menu' + (left ? ' left' : '');
-      menuEl.setAttribute('role', 'menu');
-      menuEl.innerHTML = items.map(([label], i) => `<button type="button" role="menuitem" data-i="${i}">${esc(label)}</button>`).join('');
-      menuEl.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeMenu(); items[+b.dataset.i][1](); });
-      anchor.closest('header').appendChild(menuEl);
-      const r = anchor.getBoundingClientRect(), h = anchor.closest('header').getBoundingClientRect();
-      if (left) menuEl.style.left = `${Math.round(r.left - h.left)}px`; else menuEl.style.right = `${Math.round(h.right - r.right)}px`;
-      menuEl.querySelector('button')?.focus();
-    };
-    document.addEventListener('click', (e) => { if (menuEl && !e.target.closest('.kxw-fp-menu, [data-fp="more"], [data-fp="pick"]')) closeMenu(); });
-
-    const openFile = async (f) => {
-      if (!buildPanel()) return;
-      shown = { path: f.path, root: f.root || activeRoot() };
-      shownText = '';
-      panel.hidden = false;
-      document.documentElement.classList.add('kxw-fp-open');
-      panel.querySelector('.kxw-fp-name').textContent = base(f.path);
-      panel.querySelector('.kxw-fp-type').textContent = ' · ' + extOf(f.path);
-      panel.querySelector('.kxw-fp-ico').innerHTML = window.__kryexFileIcon ? window.__kryexFileIcon(base(f.path), 'file', 18) : '';
-      panel.querySelector('.kxw-fp-title').classList.toggle('many', allFiles().length > 1);
-      const body = panel.querySelector('.kxw-fp-body');
-      body.innerHTML = '<div class="kxw-fp-msg">Opening…</div>';
-      markCards();
-      const want = shown;
-      let res;
-      try { res = (await rpc('/code/file/read', { repo_path: want.root, path: want.path })).body || {}; } catch (e) { res = { error: e.message }; }
-      if (shown !== want) return;
-      if (res.error || typeof res.content !== 'string') {
-        body.innerHTML = `<div class="kxw-fp-msg">${esc(res.error ? `Couldn’t open this file: ${res.error}` : 'This file can’t be shown here. Download it instead.')}</div>`;
-        return;
-      }
-      shownText = res.content;
-      const lang = window.__kryexDetectLangByExt?.(want.path) || '';
-      const hl = window.__kryexHighlightCode ? window.__kryexHighlightCode(shownText, lang) : { html: esc(shownText) };
-      const lines = shownText.split('\n').length - (shownText.endsWith('\n') ? 1 : 0);
-      body.innerHTML = `<div class="kxw-fp-code"><pre class="kxw-fp-gutter" aria-hidden="true">${
-        Array.from({ length: Math.max(1, lines) }, (_, i) => i + 1).join('\n')}</pre><pre class="kxw-fp-text">${hl.html}</pre></div>`;
-    };
-    const closePanel = () => {
-      closeMenu();
-      if (panel) { panel.hidden = true; panel.classList.remove('wide'); }
-      shown = null;
-      document.documentElement.classList.remove('kxw-fp-open');
-      markCards();
-    };
-    const flash = (btn, text) => { const t = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = t; }, 1400); };
-    const copyFile = async (btn) => {
-      if (!shownText) return;
-      try { await navigator.clipboard.writeText(shownText); flash(btn, 'Copied'); } catch { flash(btn, 'Couldn’t copy'); }
-    };
-    // A file from the cloud machine to this device: read it, then hand the browser a download.
-    const download = async (f) => {
-      let text = f === shown ? shownText : '';
-      if (!text) {
-        const res = (await rpc('/code/file/read', { repo_path: f.root || activeRoot(), path: f.path })).body || {};
-        if (res.error || typeof res.content !== 'string') { banner(res.error ? `Couldn’t download: ${res.error}` : 'Couldn’t download this file.'); setTimeout(() => banner(''), 3000); return; }
-        text = res.content;
-      }
-      const url = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
-      const a = document.createElement('a');
-      a.href = url; a.download = base(f.path); a.rel = 'noopener';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-    };
-    const downloadFile = () => shown && download(shown);
-    // Share = the file as an artifact page (the same store, links and sharing policy as every artifact), then the
-    // normal share dialog for it.
-    const shareFile = async () => {
-      if (!shown || !shownText) return;
-      const cv = window.__kryexActiveConv?.();
-      if (!cv?.convId) return;
-      const name = base(shown.path);
-      const html = `<main class="kx-page"><header class="kx-header"><div><span class="kx-eyebrow">${esc(extOf(shown.path))} file</span>`
-        + `<h1>${esc(name)}</h1><p class="kx-sub">Shared from Kryex Code</p></div></header>`
-        + `<section class="kx-card"><pre style="margin:0;overflow:auto;white-space:pre;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">${esc(shownText)}</pre></section></main>`;
-      let res;
-      try { res = await rpc('/code/artifact/save_user', { conv_id: cv.convId, artifact_id: '', title: name, html }); } catch (e) { res = { body: { error: e.message } }; }
-      const b = res?.body || {};
-      if (!b.ok) { banner(b.error ? `Couldn’t share: ${b.error}` : 'Couldn’t share this file.'); setTimeout(() => banner(''), 3000); return; }
-      closePanel();
-      window.__kryexShowPane?.('artifacts');
-      for (let i = 0; i < 30; i++) {
-        const btn = document.querySelector('[data-art="share"]');
-        if (btn && !btn.disabled) { btn.click(); break; }
-        await new Promise((r) => setTimeout(r, 150));
-      }
-    };
-
-    /* the cards under each answer */
-    const markCards = () => document.querySelectorAll('.kxw-file').forEach((c) => c.classList.toggle('active', !!shown && c.dataset.path === shown.path));
-    const renderCards = () => {
-      for (const cell of document.querySelectorAll('#stream .cell-assistant')) {
-        const files = filesOf(cell);
-        let box = cell.querySelector(':scope > .kxw-files');
-        const key = files.map((f) => f.path).join('\n');
-        if (!files.length) { box?.remove(); continue; }
-        // Always after the answer's text (the reply keeps growing below the tools while it streams).
-        const meta = cell.querySelector(':scope > .turn-meta');
-        if (box && (meta ? box.nextElementSibling !== meta : box !== cell.lastElementChild)) cell.insertBefore(box, meta || null);
-        if (box && box.dataset.key === key) continue;
-        if (!box) {
-          box = document.createElement('div');
-          box.className = 'kxw-files';
-          const meta = cell.querySelector(':scope > .turn-meta');
-          cell.insertBefore(box, meta || null);
-        }
-        box.dataset.key = key;
-        box.innerHTML = files.map((f) => `<div class="kxw-file" role="button" tabindex="0" data-path="${esc(f.path)}" data-root="${esc(f.root)}">`
-          + `<span class="kxw-file-ico">${window.__kryexFileIcon ? window.__kryexFileIcon(base(f.path), 'file', 26) : ''}</span>`
-          + `<span class="kxw-file-text"><b>${esc(base(f.path))}</b><span>${esc(extOf(f.path))}</span></span>`
-          + '<button type="button" class="kxw-file-dl" data-dl aria-label="Download" title="Download"><svg class="ico ico-sm"><use href="#i-download"/></svg></button></div>').join('');
-      }
-      markCards();
-    };
-    const seen = new Set();
-    let primed = false;
-    const autoOpen = () => {
-      // A file written while the person watches opens beside the chat (not on a phone: the card is there to tap).
-      const cv = window.__kryexActiveConv?.();
-      const files = allFiles();
-      const fresh = files.filter((f) => !seen.has(`${cv?.convId}:${f.path}`));
-      files.forEach((f) => seen.add(`${cv?.convId}:${f.path}`));
-      if (!primed || !fresh.length || !cv?.running || phone() || MODE !== 'chat') return;
-      openFile(fresh[fresh.length - 1]);
-    };
-    document.addEventListener('click', (e) => {
-      const card = e.target.closest?.('.kxw-file');
-      if (!card) return;
-      const f = { path: card.dataset.path, root: card.dataset.root };
-      if (e.target.closest('[data-dl]')) { e.stopPropagation(); download(f); return; }
-      openFile(f);
-    });
-    document.addEventListener('keydown', (e) => {
-      const card = e.target.closest?.('.kxw-file');
-      if (card && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-dl]')) { e.preventDefault(); card.click(); }
-    });
-    let queued = false;
-    const sync = () => {
-      queued = false;
-      if (MODE !== 'chat') { if (shown) closePanel(); return; }
-      renderCards();
-      autoOpen();
-    };
-    const soon = () => { if (!queued) { queued = true; requestAnimationFrame(sync); } };
-    const watch = () => {
-      const stream = document.getElementById('stream');
-      if (stream) new MutationObserver(soon).observe(stream, { childList: true, subtree: true, characterData: true });
-      sync();
-      setTimeout(() => { primed = true; }, 1500);           // what's already on screen at load never pops open
-    };
-    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
-    else watch();
-    window.addEventListener('kxw:mode', soon);
-    window.addEventListener('kryex:conv-activated', () => {
-      // another chat: its files, not the last one's; the panel closes and nothing pops open for history
-      closePanel(); primed = false; setTimeout(() => { allFiles().forEach((f) => seen.add(`${window.__kryexActiveConv?.()?.convId}:${f.path}`)); primed = true; }, 1200);
-      soon();
-    });
-  }
+  /* ── "Kryex" in the sidebar (web only: a browser tab has no app window) ──
+     It opens a new chat, in this page (a reload would cut off an answer being written). The Chat start page, the
+     ready prompts and Chat's files are the shared chat-start.js / chat-files.js. */
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest?.('.kxw-brand');
+    if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    e.preventDefault();
+    if (MODE !== 'chat') window.__kryexSwitchMode?.('chat');
+    else document.getElementById('new-session-btn')?.click();
+  });
 
   /* ── Phones: full screen, like an app, with a small way out ───────────────
      On a phone (Android Chrome and others that allow it) the first tap takes the page full screen, so it feels like
@@ -1534,17 +1150,9 @@
     const fixHint = () => {
       const ta = document.getElementById('composer-input');
       const i18n = window.__kryexI18n;
-      const DEF = 'Describe a task, / for attachment…', CHAT = 'Ask anything, / for attachment…';
-      if (!ta) return;
-      const english = !i18n || i18n.lang() === i18n.DEFAULT;
-      // Chat isn't a task list: in English its hint says so (other languages keep their translated hint).
-      if (english) {
-        const want = MODE === 'chat' ? CHAT : DEF;
-        if ((ta.placeholder === DEF || ta.placeholder === CHAT) && ta.placeholder !== want) ta.placeholder = want;
-        return;
-      }
-      if (!i18n.has('cp.placeholder')) return;
-      if (ta.placeholder === DEF || ta.placeholder === CHAT) ta.placeholder = i18n.t('cp.placeholder');
+      if (!ta || !i18n || i18n.lang() === i18n.DEFAULT || !i18n.has('cp.placeholder')) return;
+      // The English hints (Code's, and Chat's from chat-start.js) give way to the translation.
+      if (ta.placeholder === 'Describe a task, / for attachment…' || ta.placeholder === 'Ask anything, / for attachment…') ta.placeholder = i18n.t('cp.placeholder');
     };
     const watch = () => {
       const ta = document.getElementById('composer-input');
@@ -1556,7 +1164,7 @@
     else watch();
     window.addEventListener('kryex:locale-ready', fixHint);
     window.addEventListener('kryex:locale-changed', fixHint);
-    window.addEventListener('kxw:mode', fixHint);
+    window.addEventListener('kryex:mode', fixHint);
   }
 
 
