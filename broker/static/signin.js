@@ -27,6 +27,12 @@
     if (text) { say(''); buttons.forEach((b) => { b.disabled = false; }); busy = false; }
   }
 
+  // A sign-in that couldn't finish on the app's side (its machine refused it) comes back here with the reason.
+  try {
+    const why = sessionStorage.getItem('kx-signin-msg');
+    if (why) { sessionStorage.removeItem('kx-signin-msg'); err.textContent = why; err.hidden = false; }
+  } catch { /* storage blocked */ }
+
   // Every button runs the same sign-in; it only tells Kryex's sign-in page which way the person chose
   // (provider: google | github | email; mode: signin | signup). The page may use the hint or show all choices.
   buttons.forEach((btn) => btn.addEventListener('click', () => start(btn.dataset.provider, btn.dataset.mode || 'signin')));
@@ -49,9 +55,11 @@
     const hint = new URLSearchParams({ state: init.state, ...(mode === 'signup' ? { mode: 'signup' } : {}),
       ...(/^(google|github|email)$/.test(provider || '') ? { provider } : {}) });
     const url = `${KRYEX}/auth/login?${hint}`;
+    // Google / GitHub open their own sign-in straight away (Kryex Cloud forwards there); email stays on Kryex's page.
+    const where = provider === 'google' ? 'with Google' : provider === 'github' ? 'with GitHub' : '';
     if (w && !w.closed) {
       w.location = url;
-      say('Finish signing in in the Kryex window…');
+      say(where ? `Finish signing in ${where} in the window that opened…` : 'Finish signing in in the Kryex window that opened…');
     } else {
       say('Your browser blocked the sign-in window. ');
       const a = document.createElement('a');
@@ -64,6 +72,7 @@
     while (Date.now() < until) {
       // The sign-in window closed and nothing arrived: don't wait forever (a finished sign-in arrives within seconds).
       if (w && w.closed) {
+        if (!closedAt) say('Signing you in…');                  // the window closed: say what's happening, never a blank
         closedAt = closedAt || Date.now();
         if (Date.now() - closedAt > 30000) { fail("The sign-in didn't come through. Please try again."); return; }
       }
@@ -73,8 +82,14 @@
           credentials: 'same-origin', body: JSON.stringify({ state: init.state, poll_key: init.poll_key }) });
         j = await r.json().catch(() => ({}));
       } catch { await new Promise((ok) => setTimeout(ok, 2000)); continue; }
-      if (r.ok && j.ok) { say('Starting your Kryex cloud machine…'); location.replace(next); return; }
-      if (j.pending) { if (w && w.closed && !j.ok) say('Waiting for the sign-in to finish…'); continue; }
+      if (r.ok && j.ok) {
+        // Signed in (instant): the app opens now and sets up the workspace while it shows (web-host.js says so).
+        say('Signed in. Opening Kryex…');
+        try { sessionStorage.setItem('kx-just-signed-in', String(Date.now())); } catch { /* storage blocked */ }
+        location.replace(next);
+        return;
+      }
+      if (j.pending) { if (w && w.closed && !j.ok) say('Signing you in…'); continue; }
       fail(j.error || 'Sign-in failed. Please try again.');
       return;
     }

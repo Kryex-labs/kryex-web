@@ -29,6 +29,7 @@ import time
 import weakref
 from pathlib import Path
 
+import setup_cookie
 import aiohttp
 from aiohttp import WSMsgType, web
 
@@ -255,6 +256,85 @@ async def finish_signin(request: web.Request, sb: dict) -> web.Response:
     resp = web.json_response({"ok": True, "email": email})
     set_session_cookie(resp, new_session(uid, email))
     return resp
+
+
+# ── instant sign-in (setup_cookie.py): signed in at once, the machine set up right after ──────────────────
+INSTANT_SIGNIN = os.environ.get("INSTANT_SIGNIN", "1") == "1"
+_setup_tasks: dict = {}          # uid -> this instance's background machine setup (asyncio.Task)
+
+
+def _final(kind: str) -> bool:
+    return kind in ("refused", "signed_out", "wrong_owner")
+
+
+def _adopt_result(result: dict) -> dict:
+    if result.get("ok"):
+        return {"ok": True}
+    kind = result.get("kind") or "adopt"
+    return {"ok": False, "kind": kind, "retry": not _final(kind),
+            "detail": result.get("detail") if kind in ("refused", "signed_out") else ""}
+
+
+async def setup_machine(uid: str, sb: dict, browser_ip: str) -> dict:
+    """Start the person's machine and sign it in as them. {"ok": True} | {"ok": False, "kind", "detail", "retry"}:
+    retry=True when the machine only didn't START or answer yet (capacity, slow start) -- the app keeps trying; a
+    refusal from Kryex Cloud (blocked, signed out elsewhere, wrong owner) is final and shown to the person."""
+    try:
+        endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+    except Exception as e:
+        log.warning("machine start for %s failed: %s", uid[:8], e)
+        return {"ok": False, "kind": "start", "retry": True, "detail": ""}
+    try:
+        await report_presence(uid, endpoint.device_id, browser_ip, force=True)
+        if DEV_SKIP_SIGNIN_TO_MACHINE:
+            return {"ok": True}
+        result = await machine_control(endpoint, {"adopt": sb, "owner": uid})
+    except Exception as e:
+        log.warning("machine sign-in for %s failed: %s", uid[:8], e)
+        return {"ok": False, "kind": "adopt", "retry": True, "detail": ""}
+    if not result.get("ok"):
+        log.warning("adopt failed for %s: %s", uid[:8], result.get("kind"))
+    return _adopt_result(result)
+
+
+def start_setup(uid: str, sb: dict, browser_ip: str) -> None:
+    t = _setup_tasks.get(uid)
+    if t and not t.done():
+        return
+    task = asyncio.create_task(setup_machine(uid, sb, browser_ip))
+    _setup_tasks[uid] = task
+
+    def forget(_t, u=uid):
+        asyncio.get_running_loop().call_later(
+            setup_cookie.SETUP_TTL_S, lambda: _setup_tasks.pop(u, None) if _setup_tasks.get(u) is _t else None)
+    task.add_done_callback(forget)
+
+
+async def finish_setup(request: web.Request, uid: str, endpoint) -> dict | None:
+    """The app connected but the machine isn't signed in as this person yet: wait for this instance's own setup, or
+    finish it here from the sealed setup cookie (another instance did the sign-in). None = nothing to finish with."""
+    t = _setup_tasks.get(uid)
+    if t:
+        try:
+            res = await asyncio.wait_for(asyncio.shield(t), 150)
+        except asyncio.TimeoutError:
+            res = {"ok": False, "retry": True, "kind": "slow", "detail": ""}
+        if res.get("ok") or not res.get("retry"):
+            return res
+    sb = setup_cookie.open_(signer_secret(), request.cookies.get(setup_cookie.SETUP_COOKIE, ""), uid)
+    if not sb:
+        return None if not t else {"ok": False, "retry": True, "kind": "slow", "detail": ""}
+    try:
+        await report_presence(uid, endpoint.device_id, presence_ip(request), force=True)
+        result = await machine_control(endpoint, {"adopt": sb, "owner": uid})
+    except Exception as e:
+        log.warning("machine sign-in (from the app) for %s failed: %s", uid[:8], e)
+        return {"ok": False, "retry": True, "kind": "adopt", "detail": ""}
+    return _adopt_result(result)
+
+
+def signer_secret() -> str:
+    return os.environ.get("SESSION_SECRET") or ("dev-" + "x" * 40 if not PROD else "")
 
 
 # ── middleware: security headers everywhere ─────────────────────────────────
@@ -681,7 +761,17 @@ async def api_auth_collect(request):
     sb = {"access_token": j["access_token"], "refresh_token": j.get("refresh_token", ""),
           "expires_in": j.get("expires_in") or 3600, "token_type": "bearer",
           "user": {"id": user["id"], "email": user.get("email", "")}}
-    return await finish_signin(request, sb)
+    if not INSTANT_SIGNIN or DEV_SKIP_SIGNIN_TO_MACHINE:
+        return await finish_signin(request, sb)
+    # Instant: signed in now; the machine is started and signed in right after (start_setup), and the app's own
+    # connection finishes that if it gets there first or lands on another broker instance (finish_setup).
+    uid, email = str(user["id"]), str(user.get("email") or "")
+    start_setup(uid, sb, presence_ip(request))
+    resp = web.json_response({"ok": True, "email": email, "setup": True})
+    set_session_cookie(resp, new_session(uid, email))
+    resp.set_cookie(setup_cookie.SETUP_COOKIE, setup_cookie.seal(signer_secret(), uid, sb),
+                    max_age=setup_cookie.SETUP_TTL_S, path="/", httponly=True, secure=PROD, samesite="Lax")
+    return resp
 
 
 async def api_dev_signin(request):
@@ -701,6 +791,7 @@ async def api_signout(request):
         return json_error(403, "Forbidden.")
     resp = web.json_response({"ok": True})
     resp.del_cookie(SESSION_COOKIE, path="/")
+    resp.del_cookie(setup_cookie.SETUP_COOKIE, path="/")     # a pending machine sign-in goes with the session
     return resp
 
 
@@ -737,8 +828,21 @@ async def ws_relay(request: web.Request):
             if not DEV_SKIP_SIGNIN_TO_MACHINE:
                 st = await machine_control(endpoint, {"status": True}, timeout=15)
                 if not st.get("signed_in") or st.get("user_id") != uid:
-                    await ws.close(code=4401, message=b"sign in again")
-                    return ws
+                    res = await finish_setup(request, uid, endpoint)
+                    if res is None:
+                        await ws.close(code=4401, message=b"sign in again")
+                        return ws
+                    if not res.get("ok"):
+                        if res.get("retry"):
+                            await ws.close(code=1013, message=b"starting")      # the app says "setting up" and retries
+                        else:
+                            why = res.get("detail") or "Your Kryex cloud machine couldn't sign in."
+                            await ws.close(code=4401, message=why.encode("utf-8", "ignore")[:120])
+                        return ws
+                    st = await machine_control(endpoint, {"status": True}, timeout=15)
+                    if not st.get("signed_in") or st.get("user_id") != uid:
+                        await ws.close(code=1013, message=b"starting")
+                        return ws
                 if hasattr(machines, "note_store"):
                     # An older machine's own disk fully copied to Cloud Storage: its next start uses storage.
                     asyncio.create_task(machines.note_store(uid, st))

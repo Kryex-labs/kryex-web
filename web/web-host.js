@@ -72,6 +72,14 @@
   let snap = SNAP_KEY ? store.get(SNAP_KEY, {}) : {};
   if (!snap || typeof snap !== 'object') snap = {};
   const snapAsked = new Map();                   // rpc id -> snapshot key, to remember the live answer
+  // What the person sees until their cloud machine answers (instant sign-in: they're signed in already, the machine is
+  // being started and signed in as them -- broker/app.py setup_machine). Never a blank wait.
+  const SETUP_TEXT = (() => {
+    let just = 0;
+    try { just = Number(sessionStorage.getItem('kx-just-signed-in')) || 0; sessionStorage.removeItem('kx-just-signed-in'); } catch { /* storage blocked */ }
+    return Date.now() - just < 120000 ? 'Signed in. Setting up your workspace — this takes a few seconds…'
+                                      : 'Opening your Kryex workspace…';
+  })();
   let fromSnapshot = false;                      // the app opened on the copy; the machine isn't ready yet
   const snapKey = (m) => `${MODE} ${m.method || 'POST'} ${m.path} ${JSON.stringify(m.body ?? null)}`.slice(0, 600);
 
@@ -118,7 +126,12 @@
   // in is app.kryexlabs.com's own page, never the desktop app's popup. Sign out of the web app (or /signin would send a
   // still-valid cookie straight back here) and sign in again, which signs the machine in. At most once a minute, so a
   // machine that can't be signed in shows a message instead of looping.
-  function reauth() {
+  function reauth(reason) {
+    // A reason the machine gave (a refused sign-in) is shown on the sign-in page; a plain "sign in again" isn't news.
+    const why = String(reason || '');
+    if (why && !/^(sign in again|signed out)$/i.test(why)) {
+      try { sessionStorage.setItem('kx-signin-msg', why.slice(0, 200)); } catch { /* storage blocked */ }
+    }
     let last = 0;
     try { last = Number(localStorage.getItem(STORE + 'reauth')) || 0; } catch { /* storage blocked */ }
     if (Date.now() - last < 60000) {
@@ -165,7 +178,7 @@
       el.id = 'kx-web-banner';
       el.setAttribute('role', 'status');
       el.style.cssText = 'position:fixed;z-index:99999;left:50%;top:10px;transform:translateX(-50%);padding:8px 14px;'
-        + 'border-radius:999px;font:500 12.5px/1.3 Inter,system-ui,sans-serif;color:var(--text-1,#eee);'
+        + 'border-radius:10px;font:500 12.5px/1.3 Inter,system-ui,sans-serif;color:var(--text-1,#eee);'
         + 'background:var(--surface-2,#1c1c1c);box-shadow:0 8px 30px rgba(0,0,0,.35),0 0 0 1px var(--line-strong,rgba(255,255,255,.12))';
       document.body.appendChild(el);
     }
@@ -175,7 +188,7 @@
   function openFromSnapshot() {
     if (ready || fromSnapshot || !Object.keys(snap).length) return;
     fromSnapshot = true;
-    banner('Starting your Kryex cloud machine…');
+    banner(SETUP_TEXT);
     deliver(JSON.stringify({ type: 'host_event', event: 'backend-ready' }));   // the app opens; calls below answered from the copy
   }
 
@@ -192,11 +205,12 @@
   function connect() {
     const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?mode=${MODE}`;
     ws = new WebSocket(url, [`kx-page.${PAGE_ID}`]);            // the page id rides in a header, never in logged URLs
+    if (!ready) banner(SETUP_TEXT);                  // from the first moment, until the machine says it's ready
     ws.onopen = () => {
       stats.opens++;
       clearTimeout(giveUp); giveUp = 0;               // back in time: the machine kept this page's answers for it
       backoff = 800;
-      banner('');
+      if (ready) banner('');                          // not yet ready: the setup message stays until backend-ready
       for (const f of outbox.splice(0)) ws.send(f);
     };
     ws.onmessage = (ev) => {
@@ -207,7 +221,8 @@
       if (msg && msg.type === 'kx_term') { termEvent(msg); return; }
       if (msg && msg.type === 'host_event' && msg.event === 'backend-ready') {
         ready = true;
-        if (fromSnapshot) { fromSnapshot = false; banner(''); }   // live now: every module reloads on this event
+        fromSnapshot = false;
+        banner('');                                    // live now: every module reloads on this event
       }
       let line = ev.data;
       if (msg && msg.id && modeAsked.has(msg.id) && msg.type === 'response') {
@@ -229,12 +244,12 @@
       stats.closes.push(ev.code);
       ws = null;
       const why = 'The connection to your Kryex cloud machine was interrupted. Try again in a moment.';
-      if (ev.code === 4401) { failPending(why); reauth(); return; }
+      if (ev.code === 4401) { failPending(why); reauth(ev.reason); return; }
       if (ev.code === 4429) { failPending(why); banner(ev.reason || 'Too many open sessions. Close one and reload.'); return; }
       // Don't give up on running answers yet: if the link comes back within RECONNECT_WAIT_MS, the machine hands this
       // page what they said meanwhile (sandboxd keeps it for 3 minutes). Only then are they reported as cut off.
       if (!giveUp) giveUp = setTimeout(() => { giveUp = 0; failPending(why); }, RECONNECT_WAIT_MS);
-      banner(ready ? 'Reconnecting to your Kryex cloud…' : 'Starting your Kryex cloud machine…');
+      banner(ready ? 'Reconnecting to your Kryex cloud…' : SETUP_TEXT);
       setTimeout(connect, backoff);
       backoff = Math.min(backoff * 1.8, 15000);
     };
