@@ -245,13 +245,13 @@ html[data-kx-mode="chat"] .composer-bar .model-chip .model-mark { display: rever
 
 /* ── Phones: Settings is a full screen -- sections as a scrolling row on top, the page below at full width ── */
 @media (max-width: 640px) {
-  .settings-sheet { width: 100vw; height: 100dvh; max-height: none; border-radius: 0; flex-direction: column; }
-  .settings-nav { width: auto; flex: none; padding: 10px 12px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .settings-nav-list { flex-direction: row; overflow-x: auto; gap: 6px; padding-bottom: 2px; scrollbar-width: none; }
-  .settings-nav-list::-webkit-scrollbar { display: none; }
-  .settings-nav .nav-label { display: none; }
-  .settings-nav-item { flex: none; white-space: nowrap; padding: 8px 12px; border-radius: 999px; background: var(--surface-2); }
-  .settings-content { padding: 16px 16px 32px; }
+  html body .settings-sheet { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; flex-direction: column; }
+  html body .settings-nav { width: auto; flex: none; padding: 10px 12px 8px; border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; }
+  html body .settings-nav-list { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; gap: 6px; padding-bottom: 2px; scrollbar-width: none; }
+  html body .settings-nav-list::-webkit-scrollbar { display: none; }
+  html body .settings-nav .nav-label { display: none; }
+  html body .settings-nav-item { flex: none; white-space: nowrap; padding: 8px 12px; border-radius: 999px; background: var(--surface-2); }
+  html body .settings-content { flex: 1; min-height: 0; padding: 16px 16px 32px; }
 }
 
 /* ── Phones, title bar: everything fits on one row (Code has the most in it) ────────────────────────── */
@@ -391,3 +391,19 @@ html, body { height: 100%; }
   .turn-meta { flex-wrap: wrap; row-gap: 4px; }
   .turn-meta > * { white-space: nowrap; }
 }
+
+/* Phones, Settings pages: headers and rows wrap instead of squeezing (Models: title, search and Add; each model's
+   name, badges and actions). */
+@media (max-width: 640px) {
+  html body .settings-content .mm-head { flex-wrap: wrap; row-gap: 10px; }
+  html body .settings-content .mm-head > :first-child { flex: 1 1 100%; }
+  html body .settings-content .mm-head input { min-width: 0; }
+  html body .settings-content .mm-row { flex-wrap: wrap; row-gap: 8px; }
+  html body .settings-content .mm-row .mm-info { flex: 1 1 calc(100% - 48px); min-width: 0; }
+  html body .settings-content .mm-row .mm-badges { flex-wrap: wrap; }
+  html body .settings-content .set-row { flex-wrap: wrap; row-gap: 8px; }
+  html body .settings-content .set-row > :first-child:not(:only-child) { flex: 1 1 100%; }
+  html body .settings-content .set-row input, html body .settings-content .set-row select { max-width: 100%; }
+}
+/* While a full-screen dialog (Settings and the like) is open, its own close button is the way out. */
+.scrim.open ~ .kxw-fs-exit { display: none; }
