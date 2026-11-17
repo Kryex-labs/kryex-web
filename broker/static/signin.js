@@ -69,6 +69,9 @@
 
     const until = Date.now() + 10 * 60 * 1000;                 // a sign-in may take a while (email codes)
     let closedAt = 0;
+    // The window closing is the moment the person is done: say so at once (the collect below long-polls ~20 s, so it
+    // can't be the one to notice).
+    const watch = w ? setInterval(() => { if (w.closed) { clearInterval(watch); if (busy) say('Signing you in…'); } }, 300) : 0;
     while (Date.now() < until) {
       // The sign-in window closed and nothing arrived: don't wait forever (a finished sign-in arrives within seconds).
       if (w && w.closed) {
