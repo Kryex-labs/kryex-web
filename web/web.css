@@ -144,3 +144,78 @@ html[data-kx-mode="chat"] .kxw-repo { display: none; }
 .kxw-br-note { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 5px 10px; pointer-events: none;
   font: 400 11.5px/1.3 Inter, system-ui, sans-serif; color: var(--text-3, #9a9a9a); background: var(--surface-1, #141416);
   border-top: 1px solid var(--line, rgba(255,255,255,.06)); }
+
+/* ── Sidebar top row: [sidebar] Kryex [ Chat | Code ] (web-host.js "Chat: a clean start") ───────────────────── */
+.side-head .kxw-brand {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; margin-right: auto; padding: 4px 6px;
+  border-radius: 7px; color: var(--text-1); text-decoration: none; font: 600 15px/1 var(--font-ui); letter-spacing: -0.01em;
+  -webkit-app-region: no-drag;
+}
+.side-head .kxw-brand img { width: 20px; height: 20px; flex: none; display: block; border-radius: 5px; }
+.side-head .kxw-brand:hover { background: var(--surface-3, rgba(255,255,255,.06)); }
+.side-head .kxw-brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+html[data-kx-mode] .side-head .kx-tabs-wide { width: auto; margin: 0; flex: none; }
+html[data-kx-mode] .side-head .kx-tabs-wide button { flex: none; padding: 0 10px; }
+.side-head .kx-tabs-wide button .ico { display: none; }   /* words only up here: room for the name */
+
+/* ── Chat: no token meter and no permission picker (those are Code's) ───────────────────────────────────────────────────────────── */
+html[data-kx-mode="chat"] #ctx-chip,
+html[data-kx-mode="chat"] #mode-chip { display: none !important; }   /* a chat always runs in Auto (web-host.js) */
+
+/* ── Chat: a clean start -- greeting, the message box in the middle, a few ways to start ────────────── */
+.kxw-starters { display: none; }
+html.kxw-chat-start .center { justify-content: center; padding-bottom: 14vh; }
+html.kxw-chat-start .center > .stream {
+  flex: none; overflow: visible; padding: 0; -webkit-mask-image: none; mask-image: none;
+}
+html.kxw-chat-start .stream .home-dash > :not(.home-top),
+html.kxw-chat-start .stream .home-top > :not(.home-hero),
+html.kxw-chat-start .stream .home-context { display: none !important; }
+html.kxw-chat-start .stream .empty-state,
+html.kxw-chat-start .stream .home-dash { padding: 0; }
+html.kxw-chat-start .stream .home-hero { margin: 0 0 28px; text-align: center; }
+html.kxw-chat-start .stream .home-greeting {
+  display: inline-flex; align-items: center; gap: 12px; margin: 0;
+  font: 500 32px/1.2 var(--font-ui); letter-spacing: -0.02em; color: var(--text-1);
+}
+html.kxw-chat-start .stream .home-greeting::before {
+  content: ""; width: 34px; height: 34px; flex: none; border-radius: 8px;
+  background: url("assets/img/kryex-agent-mark.png") center / cover no-repeat;
+}
+html.kxw-chat-start .composer-wrap { background: none; width: 100%; max-width: 720px; margin: 0 auto; padding-top: 0; }
+html.kxw-chat-start .jump-bottom-btn { display: none !important; }
+html.kxw-chat-start .kxw-starters {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; max-width: 720px; margin: 18px auto 0; padding: 0 var(--s-5);
+}
+.kxw-starter {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 9px;
+  border: 0; background: var(--surface-2); box-shadow: var(--ring-strong, 0 0 0 1px rgba(255,255,255,.08));
+  color: var(--text-2); font: 500 13px/1 var(--font-ui); cursor: pointer;
+  transition: background var(--dur-2, .15s) ease, color var(--dur-2, .15s) ease;
+}
+.kxw-starter:hover { background: var(--surface-3); color: var(--text-1); }
+.kxw-starter:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kxw-starter .ico { color: var(--text-3); }
+@media (max-width: 760px) {
+  html.kxw-chat-start .center { padding-bottom: 6vh; }
+  html.kxw-chat-start .stream .home-greeting { font-size: 25px; }
+  html.kxw-chat-start .stream .home-greeting::before { width: 28px; height: 28px; }
+}
+
+/* The ready prompts under each way to start (web-host.js) */
+html.kxw-chat-start .kxw-starters { position: relative; }
+.kxw-starter[aria-expanded="true"] { background: var(--surface-3); color: var(--text-1); }
+.kxw-starter-menu {
+  position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); z-index: 30;
+  width: min(560px, calc(100vw - 32px)); max-height: 340px; overflow: auto; padding: 6px;
+  border-radius: 12px; background: var(--surface-1, #141416);
+  box-shadow: 0 16px 48px rgba(0,0,0,.35), 0 0 0 1px var(--line-strong, rgba(255,255,255,.1));
+}
+.kxw-sm-head { padding: 6px 10px 4px; color: var(--text-3); font: 600 11px/1 var(--font-ui); text-transform: uppercase; letter-spacing: .06em; }
+.kxw-sm-sep { height: 1px; margin: 6px 4px; background: var(--line, rgba(255,255,255,.08)); }
+.kxw-sm-item {
+  display: block; width: 100%; padding: 9px 10px; border: 0; border-radius: 8px; background: none; cursor: pointer;
+  text-align: left; color: var(--text-1); font: 400 13.5px/1.4 var(--font-ui);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.kxw-sm-item:hover, .kxw-sm-item:focus-visible { background: var(--surface-3, rgba(255,255,255,.06)); outline: none; }

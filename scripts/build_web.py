@@ -66,6 +66,11 @@ def main():
     assert wc, "no win-controls in index.html"
     html = html.replace(wc.group(0), "", 1)
     assert '<div class="side-head">' in html and 'js/chat-code.js' in html, "upstream without .side-head / chat-code.js"
+    # In a browser tab there is no app window around it: the sidebar's top row names it -- [sidebar] Kryex [Chat | Code].
+    html = swap(html, '<div class="side-head"><div class="side-head-btns"></div>',
+                '<div class="side-head"><div class="side-head-btns"></div>'
+                '<a class="kxw-brand" href="/chat" aria-label="Kryex: new chat">'
+                '<img src="assets/img/kryex-agent-mark.png" alt="" width="20" height="20"><span>Kryex</span></a>')
     (OUT / "index.html").write_text(html, encoding="utf-8")
 
     artifact_patch.patch(OUT)

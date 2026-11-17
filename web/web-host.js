@@ -106,7 +106,7 @@
     if (SNAP_KEY) store.set(SNAP_KEY, snap);
   }
   function forgetAll() {
-    try { Object.keys(localStorage).filter((k) => k.startsWith(STORE + 'snap:')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+    try { Object.keys(localStorage).filter((k) => k.startsWith(STORE + 'snap:') || k === STORE + 'chat-asks' || k === STORE + 'chat-picks').forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
   }
 
   const stats = { delivered: 0, heldMax: 0, early: 0, readyIn: 0, sent: 0, opens: 0, closes: [], fromSnapshot: 0 };
@@ -1012,7 +1012,13 @@
     isCodeConv,
     chatWorkspace: () => NO_WORKSPACE,
     codeWorkspace: async () => store.get('code-workspace', REPOS),
-    pickCodeWorkspace: () => { initCode(); window.__kxwOpenRepoPicker?.(); },
+    // "New session" in Code with no repo open: back to the repo used last if there is one, else the GitHub picker.
+    pickCodeWorkspace: () => {
+      initCode();
+      const last = store.get('code-workspace', '');
+      if (last && String(last).startsWith(`${REPOS}/`)) { window.__kryexNewSession?.(); window.__kryexSwitchWorkspace?.(last); return; }
+      window.__kxwOpenRepoPicker?.();
+    },
     onSwitched: (to) => { if (to === 'code') { initCode(); window.__kxwCodeShown?.(); } },
   };
   let fromHistory = false;
@@ -1030,6 +1036,28 @@
     try { await window.__kryexSwitchMode?.(location.pathname.startsWith('/code') ? 'code' : 'chat'); } finally { fromHistory = false; }
   });
   window.__kxwSwitchMode = (to) => window.__kryexSwitchMode?.(to);
+  // A new, unsent session belongs to the tab it was opened in. Opening a session from the Activity list switches tabs
+  // without switching the folder, so the next "New session" in Chat used to start inside the Code repo (and the
+  // reverse). Only a fresh session is ever moved: one with history or still running never is.
+  {
+    let fixing = false;
+    window.addEventListener('kryex:conv-activated', async () => {
+      const cv = window.__kryexActiveConv?.();
+      if (fixing || !cv || cv.claimed || cv.sidebarCreated || cv.running) return;
+      const ws = String(window.__kryexWorkspacePath || '');
+      const inRepo = ws === REPOS || ws.startsWith(`${REPOS}/`);
+      let want = '';
+      if (MODE === 'chat' && inRepo) want = NO_WORKSPACE;
+      else if (MODE === 'code' && !inRepo) {
+        const last = String(store.get('code-workspace', '') || '');
+        if (last.startsWith(`${REPOS}/`)) want = last;
+      }
+      if (!want) return;
+      fixing = true;
+      try { await window.__kryexSwitchWorkspace?.(want); } catch { /* the tab still works; the chip shows the folder */ }
+      finally { fixing = false; }
+    });
+  }
 
   /* ── A link to one session: /chat#session=<id> or /code#session=<id> ───
      Used by the desktop app to open a cloud session. The id stays in the fragment (never sent to a server, never in a
@@ -1047,6 +1075,164 @@
   window.addEventListener('load', () => setTimeout(openFromLink, 300), { once: true });
   window.addEventListener('hashchange', openFromLink);
 
+  /* ── Chat: a clean start ─────────────────────────────────────────────────
+     A new chat opens on a quiet page: the greeting, the message box in the middle, and a few ways to start. No
+     dashboard, no token meter and no permission picker (those are Code's). Once the first message is sent, the page is
+     the conversation with the box at the bottom, as before. Code keeps its own start page. The sidebar's "Kryex" opens
+     a new chat.
+     Each way to start (Write, Learn, Plan, Brainstorm) opens a short list of ready prompts that fill the box (nothing
+     is sent until the person sends it). The list is personal: what they asked before in a new chat, in that kind, comes
+     first ("Asked before"), and the prompts they pick most rise to the top. That history stays in this browser only and
+     is cleared on sign-out. */
+  {
+    const KINDS = [
+      { id: 'write', ico: 'pencil', label: 'Write', match: /\b(write|draft|rewrite|email|letter|post|essay|caption|reply)\b/i,
+        prompts: ['Write a short, friendly email to ', 'Help me write a LinkedIn post about ',
+          'Rewrite this so it reads clearer and more professional:\n\n', 'Draft a cover letter for the role of ',
+          'Write a short product description for '] },
+      { id: 'learn', ico: 'bulb', label: 'Learn', match: /\b(explain|what is|what are|how does|how do|why|teach|understand|difference)\b/i,
+        prompts: ['Explain this simply, like I’m new to it: ', 'What’s the difference between ', 'Teach me the basics of ',
+          'Help me understand this error message:\n\n', 'Summarize the key ideas of '] },
+      { id: 'plan', ico: 'list', label: 'Plan', match: /\b(plan|schedule|roadmap|steps|prepare|organi[sz]e|itinerary)\b/i,
+        prompts: ['Help me plan my week. Here’s what I need to get done: ', 'Make a step-by-step plan to ', 'Plan a trip to ',
+          'Break this project into small tasks: ', 'Help me prepare for an interview for '] },
+      { id: 'ideas', ico: 'spark', label: 'Brainstorm', match: /\b(ideas?|brainstorm|names?|suggest|ways to|angles?)\b/i,
+        prompts: ['Give me 10 name ideas for ', 'Brainstorm ways to ', 'Give me ideas for a weekend project with ',
+          'Suggest gift ideas for ', 'What are some fresh angles for a talk about '] },
+    ];
+    const ASKS = 'chat-asks', PICKS = 'chat-picks';           // this browser only (store: kryex-web:...); cleared on sign-out
+    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const fill = (text) => {
+      const ta = document.getElementById('composer-input');
+      if (!ta) return;
+      ta.value = text;
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
+    const itemsFor = (k) => {
+      const picks = store.get(PICKS, {}) || {};
+      const asked = (store.get(ASKS, []) || []).filter((t) => k.match.test(t) && !k.prompts.includes(t)).slice(0, 2);
+      const ranked = k.prompts.map((t, i) => [t, i]).sort((x, y) => ((picks[y[0]] || 0) - (picks[x[0]] || 0)) || (x[1] - y[1]))
+        .map(([t]) => t);
+      return { asked, ranked };
+    };
+    let menu = null;
+    const closeMenu = () => {
+      menu?.remove(); menu = null;
+      document.querySelectorAll('.kxw-starter[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    };
+    const openMenu = (btn, k) => {
+      const was = btn.getAttribute('aria-expanded') === 'true';
+      closeMenu();
+      if (was) return;
+      const { asked, ranked } = itemsFor(k);
+      const row = (t, cls = '') => `<button type="button" class="kxw-sm-item${cls}" role="menuitem" data-t="${esc(t)}">${esc(t.replace(/\s+/g, ' ').trim())}</button>`;
+      menu = document.createElement('div');
+      menu.className = 'kxw-starter-menu';
+      menu.setAttribute('role', 'menu');
+      menu.setAttribute('aria-label', k.label);
+      menu.innerHTML = (asked.length ? `<div class="kxw-sm-head">Asked before</div>${asked.map((t) => row(t, ' kxw-sm-own')).join('')}<div class="kxw-sm-sep"></div>` : '')
+        + ranked.map((t) => row(t)).join('');
+      menu.addEventListener('click', (e) => {
+        const it = e.target.closest('.kxw-sm-item');
+        if (!it) return;
+        const t = it.dataset.t;
+        if (!it.classList.contains('kxw-sm-own')) {
+          const picks = store.get(PICKS, {}) || {};
+          picks[t] = (picks[t] || 0) + 1;
+          store.set(PICKS, picks);
+        }
+        closeMenu();
+        fill(t);
+      });
+      menu.addEventListener('keydown', (e) => {
+        const items = [...menu.querySelectorAll('.kxw-sm-item')];
+        const i = items.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeMenu(); btn.focus(); }
+      });
+      btn.setAttribute('aria-expanded', 'true');
+      document.querySelector('.kxw-starters').appendChild(menu);
+      menu.querySelector('.kxw-sm-item')?.focus({ preventScroll: true });
+    };
+    document.addEventListener('click', (e) => { if (menu && !e.target.closest?.('.kxw-starter-menu, .kxw-starter')) closeMenu(); });
+    let starters = null;
+    const mountStarters = () => {
+      if (starters || !document.querySelector('.composer-wrap')) return;
+      starters = document.createElement('div');
+      starters.className = 'kxw-starters';
+      starters.innerHTML = KINDS.map((k, i) => `<button type="button" class="kxw-starter" data-i="${i}" aria-haspopup="menu" aria-expanded="false">`
+        + `<svg class="ico ico-sm" aria-hidden="true"><use href="#i-${k.ico}"/></svg><span>${k.label}</span></button>`).join('')
+        + '<button type="button" class="kxw-starter" data-code="1" title="Work on a GitHub repo in Code"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-code"/></svg><span>Code</span></button>';
+      starters.addEventListener('click', (e) => {
+        const b = e.target.closest('.kxw-starter');
+        if (!b) return;
+        if (b.dataset.code) { closeMenu(); window.__kryexSwitchMode?.('code'); return; }
+        openMenu(b, KINDS[+b.dataset.i]);
+      });
+      document.querySelector('.composer-wrap').after(starters);
+    };
+    // What the person asks first in a new chat, remembered (in this browser) to offer it again under its kind.
+    const rememberAsk = () => {
+      if (!document.documentElement.classList.contains('kxw-chat-start')) return;
+      const t = (document.getElementById('composer-input')?.value || '').trim();
+      if (t.length < 8) return;
+      const keep = t.length > 160 ? `${t.slice(0, 157)}…` : t;
+      const list = (store.get(ASKS, []) || []).filter((x) => x !== keep);
+      list.unshift(keep);
+      store.set(ASKS, list.slice(0, 30));
+    };
+    document.addEventListener('keydown', (e) => {
+      if (e.target?.id === 'composer-input' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) rememberAsk();
+    }, true);
+    document.addEventListener('click', (e) => { if (e.target.closest?.('#send-btn')) rememberAsk(); }, true);
+    // Chat has no permission picker: a chat always runs in Auto -- no stops for ordinary work (answers, edits and safe
+    // commands in the chat's own private folder), while anything risky still asks (deleting data, sending data off the
+    // machine, Kryex's own sign-in data, reaching outside the chat's folder; code_agent.py _needs_approval). Where an
+    // organization's policy doesn't allow Auto, the chat keeps the mode it would have had.
+    const chatPermMode = () => {
+      const orig = window.__kryexPermMode;
+      if (typeof orig !== 'function' || orig.__kxwChat) return;
+      const wrapped = () => {
+        const cv = window.__kryexActiveConv?.();
+        if (MODE === 'chat' && !isCodeConv(cv) && (window.__kryexModeAllowed?.('auto') ?? true)) return 'auto';
+        return orig();
+      };
+      wrapped.__kxwChat = true;
+      window.__kryexPermMode = wrapped;
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', chatPermMode, { once: true });
+    else chatPermMode();
+    let queued = false;
+    const sync = () => {
+      queued = false;
+      mountStarters();
+      const empty = !!document.querySelector('#stream .empty-state.home-dash-mode');
+      document.documentElement.classList.toggle('kxw-chat-start', MODE === 'chat' && empty);
+      if (!(MODE === 'chat' && empty)) closeMenu();
+    };
+    const soon = () => { if (!queued) { queued = true; requestAnimationFrame(sync); } };
+    const watch = () => {
+      const stream = document.getElementById('stream');
+      if (stream) new MutationObserver(soon).observe(stream, { childList: true, subtree: true });
+      sync();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
+    else watch();
+    window.addEventListener('kxw:mode', soon);
+    window.addEventListener('kryex:conv-activated', soon);
+    // "Kryex" in the sidebar: a new chat, in this page (a reload would cut off an answer being written).
+    document.addEventListener('click', (e) => {
+      const a = e.target.closest?.('.kxw-brand');
+      if (!a || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      if (MODE !== 'chat') window.__kryexSwitchMode?.('chat');
+      else document.getElementById('new-session-btn')?.click();
+    });
+  }
+
   /* ── The message box's hint in the chosen language ──────────────────────
      The app keeps its English hint from startup and puts it back whenever a session opens (stream.js
      DEFAULT_PLACEHOLDER), over the translation. Whenever it shows that English default in another language, the
@@ -1055,8 +1241,17 @@
     const fixHint = () => {
       const ta = document.getElementById('composer-input');
       const i18n = window.__kryexI18n;
-      if (!ta || !i18n || i18n.lang() === i18n.DEFAULT || !i18n.has('cp.placeholder')) return;
-      if (ta.placeholder === 'Describe a task, / for attachment…') ta.placeholder = i18n.t('cp.placeholder');
+      const DEF = 'Describe a task, / for attachment…', CHAT = 'Ask anything, / for attachment…';
+      if (!ta) return;
+      const english = !i18n || i18n.lang() === i18n.DEFAULT;
+      // Chat isn't a task list: in English its hint says so (other languages keep their translated hint).
+      if (english) {
+        const want = MODE === 'chat' ? CHAT : DEF;
+        if ((ta.placeholder === DEF || ta.placeholder === CHAT) && ta.placeholder !== want) ta.placeholder = want;
+        return;
+      }
+      if (!i18n.has('cp.placeholder')) return;
+      if (ta.placeholder === DEF || ta.placeholder === CHAT) ta.placeholder = i18n.t('cp.placeholder');
     };
     const watch = () => {
       const ta = document.getElementById('composer-input');
@@ -1068,6 +1263,7 @@
     else watch();
     window.addEventListener('kryex:locale-ready', fixHint);
     window.addEventListener('kryex:locale-changed', fixHint);
+    window.addEventListener('kxw:mode', fixHint);
   }
 
 
