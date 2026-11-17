@@ -26,6 +26,8 @@ RUN python /app/backend_patch.py /app/backend
 RUN python -m compileall -q /app/backend /app/sandboxd.py || true
 
 ENV DATA_DIR=/data BACKEND_DIR=/app/backend PORT=8080 PYTHONDONTWRITEBYTECODE=1
+# One person per machine: every process here keeps the backend's files in the flat layout (code_agent _one_account_machine)
+ENV KRYEX_ONE_ACCOUNT=1
 RUN mkdir -p /data && chown kryex:kryex /data
 USER 10001
 WORKDIR /data
