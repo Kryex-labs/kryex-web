@@ -275,7 +275,8 @@
         }
         // The desktop app lists the person's cloud sessions beside its own; here the sessions ARE the cloud ones.
         if (msg.path === '/cloud/sessions') {
-          if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: true, sessions: [] } }));
+          // Not "ok": no Kryex Cloud section here (sessions.js cloudOn), no hint either.
+          if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: false, code: 'web', sessions: [] } }));
           return;
         }
         if (MODE_FILTERED.has(msg.path) && msg.id) modeAsked.set(msg.id, msg.path);

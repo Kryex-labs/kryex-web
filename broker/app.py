@@ -709,11 +709,24 @@ async def api_machine(request):
     return web.json_response({"updated_at": getattr(endpoint, "updated_at", 0.0) or 0})
 
 
+async def _desktop_gate(request, u: dict):
+    """Kryex Code desktop (the repo picker for a new cloud session): only a computer the person allows may list their
+    repos or allow one for their machine -- the same check the desktop's connection to the machine gets."""
+    if u.get("via") != "desktop":
+        return None
+    if await desktop_allowed(u, "github", client_ip(request)):
+        return None
+    return json_error(403, "This computer can't open your Kryex cloud machine. Allow it at app.kryexlabs.com, "
+                           "Settings, Allowed computers.")
+
+
 async def api_github_repos(request):
     u = who(request)
     if not u:
         return json_error(401, "Signed out.")
     if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
+        return r
+    if (r := await _desktop_gate(request, u)) is not None:
         return r
     return await _cloud_github(u, "GET", "/web/github/b/repos")
 
@@ -723,6 +736,8 @@ async def api_github_grants(request):
     if not u:
         return json_error(401, "Signed out.")
     if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
+        return r
+    if (r := await _desktop_gate(request, u)) is not None:
         return r
     if request.method == "GET":
         return await _cloud_github(u, "GET", "/web/github/b/grants")

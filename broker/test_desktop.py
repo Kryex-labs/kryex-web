@@ -10,7 +10,8 @@
   DT7 desktop /ws: not allowed -> closed 4403; allowed -> open and reports presence (like a browser); removed (re-check
       says no) -> closed; the browser's Remove drops it at once; a pass can't change Allowed computers
   DT5 routes: /api/machine/wake needs the pass or the cookie (+ same origin); /ws without the pass and without the
-      same origin -> 403; /api/github/grants POST with a pass needs no Origin, with a cookie still does
+      same origin -> 403; /api/github/grants POST with a pass needs no Origin, with a cookie still does; a desktop
+      the person removed can't list repos or allow one (the repo picker of a new cloud session)
 """
 import asyncio, base64, hashlib, hmac, json, os, sys, time, uuid
 os.environ.setdefault("BROKER_MODE", "dev")
@@ -93,6 +94,22 @@ async def routes():
     check("DT5c /ws with no pass and no same origin -> 403", r3.status == 403, r3.status)
     check("DT5d grants POST with a pass needs no Origin", r4.status == 200 and (await r4.json()).get("via") == "desktop", r4.status)
     check("DT5e grants POST with a cookie but no same origin -> 403", r5.status == 403, r5.status)
+    # The repo picker for a new cloud session (desktop): only an allowed computer may list repos or allow one.
+    seen = []
+    async def no_allowed(u, event, ip=""): seen.append(event); return False
+    A.desktop_allowed = no_allowed
+    r6 = await c.get("/api/github/repos", headers={"Authorization": "Bearer " + good})
+    r7 = await c.post("/api/github/grants", headers={"Authorization": "Bearer " + good, "Content-Type": "application/json"},
+                      data=json.dumps({"repo": "a/b", "allowed": True}))
+    A.current_user = lambda r: {"uid": UID, "email": "x@y"}
+    r8 = await c.get("/api/github/repos")                    # the browser (cookie) isn't asked about Allowed computers
+    A.current_user = real_cookie
+    A.desktop_allowed = ok_allowed
+    r9 = await c.get("/api/github/repos", headers={"Authorization": "Bearer " + good})
+    check("DT5f a removed computer can't list repos or allow one (403, says where to allow it); the browser is unaffected",
+          r6.status == 403 and r7.status == 403 and "Allowed computers" in (await r6.json()).get("error", "")
+          and seen == ["github", "github"] and r8.status == 200, (r6.status, r7.status, r8.status, seen))
+    check("DT5g an allowed computer lists repos through the broker", r9.status == 200 and (await r9.json()).get("via") == "desktop", r9.status)
     await c.close()
 
 asyncio.run(routes())
