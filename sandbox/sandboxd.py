@@ -331,8 +331,20 @@ async def control(conn: ServerConnection):
     if req.get("status"):
         # clients / quiet_s: whether a tab is open or the agent worked recently -- the broker only replaces a machine
         # running an older image when neither (broker/gke.py ensure()).
+        # turns_running: replies the agent is working on right now (the backend's live_sync), so the broker only moves a
+        # machine to a bigger size when nothing would be cut off. None = this backend can't say (older image).
+        turns = None
+        if backend.ready:
+            try:
+                r = await backend_call("/code/resume_notifications",
+                                       {"since": time.time(), "client_id": "kxsandboxd0status", "sync_since": None}, timeout=3)
+                live = (r.get("body") or {}).get("live")
+                turns = len(live) if isinstance(live, list) else None
+            except Exception:
+                turns = None
         await conn.send(json.dumps({**backend.status(), "clients": len(backend.clients),
                                     "quiet_s": int(time.time() - backend.last_activity),
+                                    "turns_running": turns,
                                     # Files in Cloud Storage (kxstore): "migrated" once an older machine's own disk
                                     # has been copied there completely -- the broker can then stop using that disk.
                                     "store": dict(store.stats) if store else None}))

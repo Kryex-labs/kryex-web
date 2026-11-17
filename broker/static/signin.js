@@ -82,7 +82,8 @@
       let r, j;
       try {
         r = await fetch('/api/auth/collect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin', body: JSON.stringify({ state: init.state, poll_key: init.poll_key }) });
+          credentials: 'same-origin', body: JSON.stringify({ state: init.state, poll_key: init.poll_key,
+            mode: next === '/code' ? 'code' : 'chat' }) });    // the machine starts at the size that page needs
         j = await r.json().catch(() => ({}));
       } catch { await new Promise((ok) => setTimeout(ok, 2000)); continue; }
       if (r.ok && j.ok) {

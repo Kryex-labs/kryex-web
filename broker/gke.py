@@ -99,10 +99,25 @@ def _pvc_doc(name: str) -> dict:
 PUBLIC_ORIGIN = os.environ.get("PUBLIC_ORIGIN", "https://app.kryexlabs.com").rstrip("/")
 TEMP_DATA = os.environ.get("MACHINE_TEMP_DATA", "4Gi")      # /data on the node's own disk when files live in storage
 TEMP_EPHEMERAL = os.environ.get("MACHINE_TEMP_EPHEMERAL", "6Gi")   # /data + /tmp + working room, per machine
+# What a machine gets, by what the person is doing. Chat needs little: a quarter of a CPU guaranteed, allowed to burst
+# to a whole one when the node has it idle (Autopilot bursting), and 1.5 GiB (an idle machine uses ~110 MiB). Code gets
+# the full machine. A running machine is never shrunk; it is grown to Code size only when no reply is running.
+SIZES = {
+    "chat": {"requests": {"cpu": os.environ.get("MACHINE_CHAT_CPU", "250m"), "memory": os.environ.get("MACHINE_CHAT_MEM", "1536Mi")},
+             "limits": {"cpu": "1", "memory": os.environ.get("MACHINE_CHAT_MEM", "1536Mi")}},
+    "code": {"requests": {"cpu": "1", "memory": "2Gi"}, "limits": {"cpu": "1", "memory": "2Gi"}},
+}
+_SIZE_RANK = {"chat": 0, "code": 1}
+
+
+def size_of(pod: dict) -> str:
+    """A running machine's size (machines from before sizes existed are Code size)."""
+    s = (((pod or {}).get("metadata") or {}).get("annotations") or {}).get("kryex/size") or "code"
+    return s if s in SIZES else "code"
 
 
 def _pod_doc(name: str, app_version: str, image: str | None = None, annotations: dict | None = None,
-             own_disk: bool = True) -> dict:
+             own_disk: bool = True, size: str = "code") -> dict:
     """own_disk=True: /data is the person's own disk (PVC), as before. False: /data is the node's fast temporary disk
     and the person's files live in Cloud Storage (sandbox/kxstore.py restores them on start, saves them as they
     change and once more when the machine stops -- hence the longer grace period)."""
@@ -115,6 +130,10 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
     data_volume = ({"name": "data", "persistentVolumeClaim": {"claimName": f"{name}-data"}} if own_disk
                    else {"name": "data", "emptyDir": {"sizeLimit": TEMP_DATA}})
     ephemeral = "2Gi" if own_disk else TEMP_EPHEMERAL
+    size = size if size in SIZES else "code"
+    res = {"requests": {**SIZES[size]["requests"], "ephemeral-storage": ephemeral},
+           "limits": {**SIZES[size]["limits"], "ephemeral-storage": ephemeral}}
+    annotations = {**(annotations or {}), "kryex/size": size}
     return {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": name, "labels": {"app": "kryex-machine", "kxm": name}, "annotations": annotations or {}},
@@ -134,8 +153,7 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
                         {"name": "KRYEX_APP_VERSION", "value": app_version},
                         {"name": "KRYEX_CLOUD_URL", "value": KRYEX_CLOUD_URL},
                         {"name": "IDLE_EXIT_S", "value": os.environ.get("IDLE_EXIT_S", "900")}, *storage_env],
-                "resources": {"requests": {"cpu": "1", "memory": "2Gi", "ephemeral-storage": ephemeral},
-                              "limits": {"cpu": "1", "memory": "2Gi", "ephemeral-storage": ephemeral}},
+                "resources": res,
                 "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                                     "capabilities": {"drop": ["ALL"]}},
                 "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080}, "periodSeconds": 1,
@@ -223,7 +241,8 @@ class GKEProvider:
         """The person's machine's device id (its secret), without starting the machine."""
         return (await self._secrets(machine_name(user_id)))["device_id"]
 
-    async def ensure(self, user_id: str, app_version_for, may_upgrade=None) -> Endpoint:
+    async def ensure(self, user_id: str, app_version_for, may_upgrade=None, size: str = "chat",
+                     may_resize=None) -> Endpoint:
         """The person's machine, started if needed. may_upgrade(endpoint) -> bool: asked when the running machine is on
         an older image than this release; True replaces it now (its disk, /data, stays). Without it, a machine keeps
         its image until it stops by itself."""
@@ -238,6 +257,22 @@ class GKEProvider:
             ann = (pod.get("metadata") or {}).get("annotations") or {} if st == 200 else {}
             if ann.get("kryex/updated-at"):
                 self.updated_at[name] = float(ann["kryex/updated-at"])
+            size = size if size in SIZES else "chat"
+            have = size_of(pod) if st == 200 else size
+            # Code needs the full machine: a running Chat-size machine is grown, but only when may_resize says nothing
+            # would be cut off (no reply running); otherwise it keeps working at its size and the next visit retries.
+            if (may_resize and phase == "Running" and ip0 and _SIZE_RANK[have] < _SIZE_RANK[size]
+                    and not pod.get("metadata", {}).get("deletionTimestamp")):
+                try:
+                    grow = await may_resize(Endpoint(ws_url=f"ws://{ip0}:8080", token=secrets["token"],
+                                                     device_id=secrets["device_id"]))
+                except Exception:
+                    grow = False
+                if grow:
+                    log.info(json.dumps({"severity": "NOTICE", "message": f"machine {name}: {have} -> {size} size"}))
+                    ip = await self._replace(name, image or IMAGE, app_version_for(secrets["device_id"]), size=size)
+                    return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"],
+                                    updated_at=self.updated_at.get(name, 0.0))
             # At most ONE attempt per machine and image version (here, and across broker instances: a failed attempt
             # leaves kryex/upgrade-failed on the pod it falls back to), so a new image that can't start never loops.
             if (may_upgrade and phase == "Running" and image and image != IMAGE and ip0
@@ -250,7 +285,8 @@ class GKEProvider:
                     replace = False
                 if replace:
                     self.tried.add((name, IMAGE))
-                    ip = await self._replace(name, image, app_version_for(secrets["device_id"]))
+                    ip = await self._replace(name, image, app_version_for(secrets["device_id"]),
+                                             size=max(have, size, key=lambda x: _SIZE_RANK[x]))
                     return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"],
                                     updated_at=self.updated_at.get(name, 0.0))
             if phase in ("Succeeded", "Failed") or (st == 200 and pod.get("metadata", {}).get("deletionTimestamp")):
@@ -262,14 +298,15 @@ class GKEProvider:
                     raise CapacityError("Kryex web is at capacity right now. Please try again in a few minutes.")
                 own_disk = await self._own_disk(name)
                 st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods",
-                                           _pod_doc(name, app_version_for(secrets["device_id"]), own_disk=own_disk))
+                                           _pod_doc(name, app_version_for(secrets["device_id"]), own_disk=own_disk,
+                                                    size=size))
                 if st not in (200, 201, 409):
                     raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
             ip = await self._wait_ready(name)
         return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"],
                         updated_at=self.updated_at.get(name, 0.0))
 
-    async def _replace(self, name: str, old_image: str, app_version: str) -> str:
+    async def _replace(self, name: str, old_image: str, app_version: str, size: str = "code") -> str:
         """Replace a running machine with this release's image (its disk, /data, stays). If the new image doesn't
         start, go back to the old one, mark it so no broker tries this image on it again, and log it loudly."""
         now = time.time()
@@ -280,7 +317,7 @@ class GKEProvider:
         await self._wait_gone(name, timeout=60 + grace)
         st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
             name, app_version, annotations={"kryex/updated-at": str(now), "kryex/updated-from": old_image},
-            own_disk=own_disk))
+            own_disk=own_disk, size=size))
         try:
             if st not in (200, 201, 409):
                 raise RuntimeError(f"create failed: {st} {j.get('message', '')[:200]}")

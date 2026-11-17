@@ -70,7 +70,7 @@ A.current_user = real_cookie
 
 async def routes():
     calls = []
-    A.prewarm = lambda uid: calls.append(uid)
+    A.prewarm = lambda uid, size="chat": calls.append(uid)
     async def ok_allowed(u, event, ip=""): return True
     A.desktop_allowed = ok_allowed
     async def fake_cloud(u, method, path, body=b""):
@@ -110,7 +110,7 @@ async def ws_flow():
     A.desktop_allowed = fake_allowed
     A.DESKTOP_RECHECK_S = 0.3
     class FakeMachines:
-        async def ensure(self, uid, f, may_upgrade=None):
+        async def ensure(self, uid, f, may_upgrade=None, **kw):
             return A.Endpoint(ws_url="ws://x", token="t", device_id="mdev") if hasattr(A, "Endpoint") else type("E", (), {"ws_url": "ws://x", "token": "t", "device_id": "mdev"})()
         async def device_id(self, uid): return "mdev"
     A.machines = FakeMachines()

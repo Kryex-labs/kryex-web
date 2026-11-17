@@ -275,12 +275,12 @@ def _adopt_result(result: dict) -> dict:
             "detail": result.get("detail") if kind in ("refused", "signed_out") else ""}
 
 
-async def setup_machine(uid: str, sb: dict, browser_ip: str) -> dict:
+async def setup_machine(uid: str, sb: dict, browser_ip: str, size: str = "chat") -> dict:
     """Start the person's machine and sign it in as them. {"ok": True} | {"ok": False, "kind", "detail", "retry"}:
     retry=True when the machine only didn't START or answer yet (capacity, slow start) -- the app keeps trying; a
     refusal from Kryex Cloud (blocked, signed out elsewhere, wrong owner) is final and shown to the person."""
     try:
-        endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+        endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev), size=size)
     except Exception as e:
         log.warning("machine start for %s failed: %s", uid[:8], e)
         return {"ok": False, "kind": "start", "retry": True, "detail": ""}
@@ -297,11 +297,11 @@ async def setup_machine(uid: str, sb: dict, browser_ip: str) -> dict:
     return _adopt_result(result)
 
 
-def start_setup(uid: str, sb: dict, browser_ip: str) -> None:
+def start_setup(uid: str, sb: dict, browser_ip: str, size: str = "chat") -> None:
     t = _setup_tasks.get(uid)
     if t and not t.done():
         return
-    task = asyncio.create_task(setup_machine(uid, sb, browser_ip))
+    task = asyncio.create_task(setup_machine(uid, sb, browser_ip, size))
     _setup_tasks[uid] = task
 
     def forget(_t, u=uid):
@@ -427,7 +427,22 @@ def upgrade_check(uid: str, own_tabs: int):
 _prewarming: dict[str, asyncio.Task] = {}
 
 
-def prewarm(uid: str) -> None:
+def resize_for(uid: str):
+    """may_resize for machines.ensure(): grow this person's Chat-size machine to Code size now? Only when no reply is
+    running on it (the machine says so: turns_running). An older machine that can't say: only when no tab is open and
+    it has been quiet for a minute (today's rule for replacing a machine)."""
+    async def ok(endpoint) -> bool:
+        try:
+            st = await machine_control(endpoint, {"status": True}, timeout=5)
+        except Exception:
+            return False
+        if isinstance(st.get("turns_running"), int):
+            return st["turns_running"] == 0
+        return st.get("clients") == 0 and int(st.get("quiet_s") or 0) >= 60
+    return ok
+
+
+def prewarm(uid: str, size: str = "chat") -> None:
     """Start the person's machine NOW, while the page downloads and runs (seconds the WebSocket would otherwise wait).
     One start per person at a time; never fails the page."""
     t = _prewarming.get(uid)
@@ -436,7 +451,8 @@ def prewarm(uid: str) -> None:
 
     async def run():
         try:
-            await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_for(uid, 0))
+            await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_for(uid, 0),
+                                  size=size)
         except Exception as e:
             log.info("prewarm for %s: %s", uid[:8], e)
         finally:
@@ -448,7 +464,7 @@ async def app_page(request):
     u = current_user(request)
     if not u:
         raise web.HTTPFound(f"/signin?next={request.path}")
-    prewarm(u["uid"])
+    prewarm(u["uid"], "code" if request.path.startswith("/code") else "chat")
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     # An opaque per-account tag (not the id or email) so web-host.js keeps its instant-start copy per account.
     tag = hmac.new(signer.key, f"kx-account:{u['uid']}".encode(), hashlib.sha256).hexdigest()[:16]
@@ -653,7 +669,7 @@ async def api_machine_wake(request):
         return r
     if u.get("via") == "desktop" and not await desktop_allowed(u, "check"):
         return json_error(403, "This computer isn't allowed to open your Kryex cloud machine.")
-    prewarm(u["uid"])
+    prewarm(u["uid"], "code" if u.get("via") == "desktop" else "chat")
     return web.json_response({"ok": True})
 
 
@@ -766,7 +782,7 @@ async def api_auth_collect(request):
     # Instant: signed in now; the machine is started and signed in right after (start_setup), and the app's own
     # connection finishes that if it gets there first or lands on another broker instance (finish_setup).
     uid, email = str(user["id"]), str(user.get("email") or "")
-    start_setup(uid, sb, presence_ip(request))
+    start_setup(uid, sb, presence_ip(request), "code" if str((body or {}).get("mode")) == "code" else "chat")
     resp = web.json_response({"ok": True, "email": email, "setup": True})
     set_session_cookie(resp, new_session(uid, email))
     resp.set_cookie(setup_cookie.SETUP_COOKIE, setup_cookie.seal(signer_secret(), uid, sb),
@@ -824,7 +840,10 @@ async def ws_relay(request: web.Request):
     open_ws[uid] = open_ws.get(uid, 0) + 1
     try:
         try:
-            endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_for(uid, 1))
+            # Chat gets a small machine, Code (and the desktop app, which opens either) the full one.
+            want = "code" if (u.get("via") == "desktop" or request.query.get("mode") == "code") else "chat"
+            endpoint = await machines.ensure(uid, lambda dev: web_credential(uid, dev), may_upgrade=upgrade_for(uid, 1),
+                                             size=want, may_resize=resize_for(uid))
             if not DEV_SKIP_SIGNIN_TO_MACHINE:
                 st = await machine_control(endpoint, {"status": True}, timeout=15)
                 if not st.get("signed_in") or st.get("user_id") != uid:

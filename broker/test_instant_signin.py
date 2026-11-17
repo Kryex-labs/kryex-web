@@ -37,7 +37,7 @@ S = {"signed": False, "uid": "", "adopts": [], "adopt_reply": {"ok": True}, "ens
 
 
 class FakeMachines:
-    async def ensure(self, uid, f, may_upgrade=None):
+    async def ensure(self, uid, f, may_upgrade=None, **kw):
         await asyncio.sleep(S["ensure_delay"])
         if S["ensure_fail"]:
             raise RuntimeError("the machine did not become ready in time")
