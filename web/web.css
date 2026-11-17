@@ -152,6 +152,10 @@ html[data-kx-mode="chat"] .kxw-repo { display: none; }
   -webkit-app-region: no-drag;
 }
 .side-head .kxw-brand img { width: 20px; height: 20px; flex: none; display: block; border-radius: 5px; }
+.side-head .kxw-brand span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A little wider than the desktop's default, so [sidebar] Kryex and [Chat | Code] never touch (drag still resizes). */
+.app-side .sidebar { --sidebar-w: 276px; }
+.side-head { gap: 8px; }
 .side-head .kxw-brand:hover { background: var(--surface-3, rgba(255,255,255,.06)); }
 .side-head .kxw-brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 html[data-kx-mode] .side-head .kx-tabs-wide { width: auto; margin: 0; flex: none; }
