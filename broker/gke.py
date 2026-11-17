@@ -27,6 +27,7 @@ import aiohttp
 import google.auth
 import google.auth.transport.requests
 
+import store
 from machines import Endpoint, machine_name, new_secrets
 
 log = logging.getLogger("broker.gke")
@@ -69,6 +70,19 @@ class K8s:
                 j = {}
             return r.status, (j or {})
 
+    async def req_patch(self, path: str, body: dict) -> tuple[int, dict]:
+        """A JSON merge patch (e.g. one annotation), leaving the rest of the object as it is."""
+        if self.session is None:
+            self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30))
+        headers = {"Authorization": f"Bearer {await self._token()}", "Content-Type": "application/merge-patch+json"}
+        async with self.session.request("PATCH", f"{CLUSTER_ENDPOINT}{path}", data=json.dumps(body), headers=headers,
+                                        ssl=self.ssl) as r:
+            try:
+                j = await r.json(content_type=None)
+            except Exception:
+                j = {}
+            return r.status, (j or {})
+
 
 def _secret_doc(name: str, s: dict) -> dict:
     return {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "labels": {"app": "kryex-machine"}},
@@ -82,9 +96,25 @@ def _pvc_doc(name: str) -> dict:
                      "resources": {"requests": {"storage": DISK}}}}
 
 
-def _pod_doc(name: str, app_version: str, image: str | None = None, annotations: dict | None = None) -> dict:
+PUBLIC_ORIGIN = os.environ.get("PUBLIC_ORIGIN", "https://app.kryexlabs.com").rstrip("/")
+TEMP_DATA = os.environ.get("MACHINE_TEMP_DATA", "4Gi")      # /data on the node's own disk when files live in storage
+TEMP_EPHEMERAL = os.environ.get("MACHINE_TEMP_EPHEMERAL", "6Gi")   # /data + /tmp + working room, per machine
+
+
+def _pod_doc(name: str, app_version: str, image: str | None = None, annotations: dict | None = None,
+             own_disk: bool = True) -> dict:
+    """own_disk=True: /data is the person's own disk (PVC), as before. False: /data is the node's fast temporary disk
+    and the person's files live in Cloud Storage (sandbox/kxstore.py restores them on start, saves them as they
+    change and once more when the machine stops -- hence the longer grace period)."""
     def from_secret(var, key):
         return {"name": var, "valueFrom": {"secretKeyRef": {"name": name, "key": key}}}
+    storage_env = ([{"name": "KX_STORE_BUCKET", "value": store.BUCKET},
+                    {"name": "KX_STORE_PREFIX", "value": store.prefix(name)},
+                    {"name": "KX_STORE_TOKEN_URL", "value": f"{PUBLIC_ORIGIN}/api/machine/store-token"},
+                    {"name": "KX_MACHINE", "value": name}] if store.enabled() else [])
+    data_volume = ({"name": "data", "persistentVolumeClaim": {"claimName": f"{name}-data"}} if own_disk
+                   else {"name": "data", "emptyDir": {"sizeLimit": TEMP_DATA}})
+    ephemeral = "2Gi" if own_disk else TEMP_EPHEMERAL
     return {
         "apiVersion": "v1", "kind": "Pod",
         "metadata": {"name": name, "labels": {"app": "kryex-machine", "kxm": name}, "annotations": annotations or {}},
@@ -93,7 +123,7 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
             "automountServiceAccountToken": False,               # no cluster credentials inside
             "enableServiceLinks": False,
             "restartPolicy": "Never",                            # an idle exit ends the pod (no billing)
-            "terminationGracePeriodSeconds": 15,
+            "terminationGracePeriodSeconds": 15 if own_disk else 60,   # temporary disk: room for the final save
             "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001,
                                 "seccompProfile": {"type": "RuntimeDefault"}},
             "containers": [{
@@ -103,17 +133,16 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
                         from_secret("SANDBOX_DEVICE_ID", "device_id"),
                         {"name": "KRYEX_APP_VERSION", "value": app_version},
                         {"name": "KRYEX_CLOUD_URL", "value": KRYEX_CLOUD_URL},
-                        {"name": "IDLE_EXIT_S", "value": os.environ.get("IDLE_EXIT_S", "900")}],
-                "resources": {"requests": {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "2Gi"},
-                              "limits": {"cpu": "1", "memory": "2Gi", "ephemeral-storage": "2Gi"}},
+                        {"name": "IDLE_EXIT_S", "value": os.environ.get("IDLE_EXIT_S", "900")}, *storage_env],
+                "resources": {"requests": {"cpu": "1", "memory": "2Gi", "ephemeral-storage": ephemeral},
+                              "limits": {"cpu": "1", "memory": "2Gi", "ephemeral-storage": ephemeral}},
                 "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                                     "capabilities": {"drop": ["ALL"]}},
                 "readinessProbe": {"httpGet": {"path": "/healthz", "port": 8080}, "periodSeconds": 1,
                                    "failureThreshold": 120},
                 "volumeMounts": [{"name": "data", "mountPath": "/data"}, {"name": "tmp", "mountPath": "/tmp"}],
             }],
-            "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": f"{name}-data"}},
-                        {"name": "tmp", "emptyDir": {"sizeLimit": "1Gi"}}],
+            "volumes": [data_volume, {"name": "tmp", "emptyDir": {"sizeLimit": "1Gi"}}],
         },
     }
 
@@ -145,6 +174,45 @@ class GKEProvider:
             st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/persistentvolumeclaims", _pvc_doc(name))
             if st not in (200, 201, 409):
                 raise RuntimeError(f"disk create failed: {st} {j.get('message', '')[:200]}")
+
+    async def _own_disk(self, name: str) -> bool:
+        """Whether this machine runs on the person's own disk (PVC). With Cloud Storage on: only an older machine
+        whose disk has not been copied to storage yet (kryex/migrated not set); new people never get a disk."""
+        if not store.enabled():
+            await self._ensure_pvc(name)
+            return True
+        st, pvc = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/persistentvolumeclaims/{name}-data")
+        if st != 200:
+            return False
+        return not ((pvc.get("metadata") or {}).get("annotations") or {}).get("kryex/migrated")
+
+    async def note_store(self, user_id: str, status: dict):
+        """The machine reported its storage state (control status): once an older machine's own disk has been copied
+        to Cloud Storage completely, mark the disk so the next start uses storage. The disk itself stays (nothing is
+        deleted here); removing copied disks is a separate, later step."""
+        st_store = (status or {}).get("store") or {}
+        if not (store.enabled() and st_store.get("migrated")):
+            return
+        name = machine_name(user_id)
+        st, pvc = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/persistentvolumeclaims/{name}-data")
+        if st != 200 or ((pvc.get("metadata") or {}).get("annotations") or {}).get("kryex/migrated"):
+            return
+        patch = {"metadata": {"annotations": {"kryex/migrated": str(int(time.time()))}}}
+        st, _ = await self.k8s.req_patch(f"/api/v1/namespaces/{NS}/persistentvolumeclaims/{name}-data", patch)
+        log.info(json.dumps({"severity": "NOTICE", "message": f"machine {name}: disk copied to storage ({st})"}))
+
+    async def storage_key_for(self, machine: str, sandbox_token: str) -> dict | None:
+        """A machine asking for its storage key: only with its own SANDBOX_TOKEN (constant-time compare)."""
+        import hmac
+        if not store.enabled() or not store.MACHINE_RE.fullmatch(machine or "") or not sandbox_token:
+            return None
+        st, j = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{machine}")
+        if st != 200:
+            return None
+        want = base64.b64decode((j.get("data") or {}).get("token", "")).decode()
+        if not want or not hmac.compare_digest(want, sandbox_token):
+            return None
+        return await store.storage_key(machine)
 
     async def _running_count(self) -> int:
         st, j = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/pods?labelSelector=app%3Dkryex-machine"
@@ -192,9 +260,9 @@ class GKEProvider:
             if st == 404:
                 if await self._running_count() >= MAX_MACHINES:
                     raise CapacityError("Kryex web is at capacity right now. Please try again in a few minutes.")
-                await self._ensure_pvc(name)
+                own_disk = await self._own_disk(name)
                 st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods",
-                                           _pod_doc(name, app_version_for(secrets["device_id"])))
+                                           _pod_doc(name, app_version_for(secrets["device_id"]), own_disk=own_disk))
                 if st not in (200, 201, 409):
                     raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
             ip = await self._wait_ready(name)
@@ -206,10 +274,13 @@ class GKEProvider:
         start, go back to the old one, mark it so no broker tries this image on it again, and log it loudly."""
         now = time.time()
         log.info(json.dumps({"severity": "NOTICE", "message": f"machine {name}: replacing {old_image} with {IMAGE}"}))
-        await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=5")
-        await self._wait_gone(name, timeout=60)
+        own_disk = await self._own_disk(name)
+        grace = 5 if own_disk else 45                      # temporary disk: let the final save finish
+        await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds={grace}")
+        await self._wait_gone(name, timeout=60 + grace)
         st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
-            name, app_version, annotations={"kryex/updated-at": str(now), "kryex/updated-from": old_image}))
+            name, app_version, annotations={"kryex/updated-at": str(now), "kryex/updated-from": old_image},
+            own_disk=own_disk))
         try:
             if st not in (200, 201, 409):
                 raise RuntimeError(f"create failed: {st} {j.get('message', '')[:200]}")
@@ -251,6 +322,7 @@ class GKEProvider:
         name = machine_name(user_id)
         for path in (f"pods/{name}", f"persistentvolumeclaims/{name}-data", f"secrets/{name}"):
             await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/{path}")
+        await store.delete_folder(name)                # and their files in Cloud Storage, old versions included
 
 
 class CapacityError(RuntimeError):

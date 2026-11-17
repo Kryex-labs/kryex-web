@@ -577,6 +577,29 @@ async def api_machine_wake(request):
     return web.json_response({"ok": True})
 
 
+async def api_machine_store_token(request):
+    """A cloud machine asking for the key to its own folder in Cloud Storage (sandbox/kxstore.py, broker/store.py).
+    Machines only: its own SANDBOX_TOKEN for the machine it names, never a browser (an Origin is refused)."""
+    if request.headers.get("Origin"):
+        return json_error(403, "Forbidden.")
+    machine = request.headers.get("X-Kryex-Machine", "")[:40]
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else ""
+    if (r := limited(f"store-key:{machine}", 30, 300)) is not None or \
+            (r := limited(f"ip:{client_ip(request)}:store-key", 120, 300)) is not None:
+        return r
+    if not hasattr(machines, "storage_key_for"):
+        return json_error(404, "Not found.")
+    try:
+        key = await machines.storage_key_for(machine, token)
+    except Exception as e:
+        log.warning("storage key for %s failed: %s", machine[:12], e)
+        return json_error(503, "Storage is unavailable right now.")
+    if not key:
+        return json_error(403, "Forbidden.")
+    return web.json_response(key, headers={"Cache-Control": "no-store"})
+
+
 async def api_machine(request):
     """{"updated_at": seconds} -- when the person's cloud machine was last replaced by a newer image (0 = never), so the
     page can say once that anything running then was stopped and their files are kept."""
@@ -716,6 +739,9 @@ async def ws_relay(request: web.Request):
                 if not st.get("signed_in") or st.get("user_id") != uid:
                     await ws.close(code=4401, message=b"sign in again")
                     return ws
+                if hasattr(machines, "note_store"):
+                    # An older machine's own disk fully copied to Cloud Storage: its next start uses storage.
+                    asyncio.create_task(machines.note_store(uid, st))
         except Exception as e:
             log.warning("machine unavailable for %s: %s", uid[:8], e)
             await ws.close(code=1013, message=b"starting")
@@ -802,6 +828,7 @@ def build_app() -> web.Application:
     app.router.add_post("/api/events", api_events)
     app.router.add_get("/api/machine", api_machine)
     app.router.add_post("/api/machine/wake", api_machine_wake)
+    app.router.add_post("/api/machine/store-token", api_machine_store_token)
     app.router.add_get("/api/desktop/computers", api_desktop_computers)
     app.router.add_post("/api/desktop/computers", api_desktop_computers)
     app.router.add_get("/api/github/repos", api_github_repos)

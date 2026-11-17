@@ -26,6 +26,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 
 from websockets.asyncio.server import ServerConnection, serve
@@ -39,6 +40,7 @@ import kxbrowser  # noqa: E402  the Code tab's browser: headless Chromium on thi
 import kxfiles  # noqa: E402  attachments the browser uploads (/data/uploads)
 import kxterm  # noqa: E402  the Code tab's terminal: a shell on this machine
 import kxsummary  # noqa: E402  the session list, for the desktop app (no content)
+import kxstore  # noqa: E402  the person's files live in Cloud Storage, not on a disk of this machine
 import re as _re  # noqa: E402
 
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
@@ -271,6 +273,9 @@ class Backend:
 
 
 backend = Backend()
+# Files in Cloud Storage (kxstore.py) when the broker gave this machine a folder; None = an older-style machine whose
+# /data is its own disk (nothing to restore or save elsewhere).
+store = kxstore.Store(DATA_DIR, log, TOKEN) if kxstore.enabled() else None
 
 
 def _authorized(headers: Headers) -> bool:
@@ -327,7 +332,10 @@ async def control(conn: ServerConnection):
         # clients / quiet_s: whether a tab is open or the agent worked recently -- the broker only replaces a machine
         # running an older image when neither (broker/gke.py ensure()).
         await conn.send(json.dumps({**backend.status(), "clients": len(backend.clients),
-                                    "quiet_s": int(time.time() - backend.last_activity)}))
+                                    "quiet_s": int(time.time() - backend.last_activity),
+                                    # Files in Cloud Storage (kxstore): "migrated" once an older machine's own disk
+                                    # has been copied there completely -- the broker can then stop using that disk.
+                                    "store": dict(store.stats) if store else None}))
     elif isinstance(req.get("adopt"), dict) and isinstance(req.get("owner"), str):
         log("signing in as the owner")
         result = await backend.adopt(req["adopt"], req["owner"])
@@ -515,12 +523,32 @@ def _not_dumpable():
         log("could not make this process non-dumpable:", e)
 
 
+async def restore_files() -> bool:
+    """Bring the person's files back from Cloud Storage before anything runs. If storage can't be reached, refuse to
+    start rather than run on an empty /data (whose saves could make the saved copy look emptier than it is)."""
+    for attempt in range(6):
+        try:
+            await asyncio.to_thread(store.restore)
+            return True
+        except Exception as e:
+            log(f"kxstore: restore attempt {attempt + 1} failed: {e}")
+            await asyncio.sleep(min(2 ** attempt, 20))
+    return False
+
+
 async def main():
     _not_dumpable()
     if not TOKEN:
         log("SANDBOX_TOKEN is not set: refusing to start")
         sys.exit(2)
+    save_stop = threading.Event()
+    if store:
+        if not await restore_files():
+            log("kxstore: the person's files could not be restored: refusing to start (nothing is lost)")
+            sys.exit(3)
     await backend.start()
+    if store:
+        threading.Thread(target=store.loop, args=(save_stop,), name="kxstore", daemon=True).start()
     if IDLE_EXIT_S > 0:
         _keep(idle_watch())
     _keep(kxsummary.loop(backend, backend_call, log))
@@ -536,6 +564,13 @@ async def main():
         await stop
     if backend.proc and backend.proc.returncode is None:
         backend.proc.terminate()
+        try:
+            await asyncio.wait_for(backend.proc.wait(), 10)   # its last writes land before the final save
+        except Exception:
+            pass
+    if store:
+        save_stop.set()
+        await asyncio.to_thread(store.final)
 
 
 if __name__ == "__main__":
