@@ -134,6 +134,10 @@ class Backend:
             # The key frame below is always our first write: the patched backend installs it before its startup hooks
             # (sandbox/backend_patch.py; without it a cold start waited 15 s for the key).
             "KRYEX_KEY_FRAME_FIRST": "1",
+            # One person per machine: the backend keeps its files in the flat layout (the desktop app separates
+            # local sessions per Kryex account because several people can share one computer; code_agent
+            # _one_account_machine).
+            "KRYEX_ONE_ACCOUNT": "1",
         }
         for k in ("KRYEX_CLOUD_URL", "TZ"):
             if os.environ.get(k):
