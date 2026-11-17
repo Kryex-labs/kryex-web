@@ -270,3 +270,39 @@ html, body { height: 100%; }
 }
 /* While a full-screen dialog (Settings and the like) is open, its own close button is the way out. */
 .scrim.open ~ .kxw-fs-exit { display: none; }
+
+/* The sidebar is exactly the visible screen high (the browser's bars included), so its bottom row -- your account,
+   with Settings in its menu -- is always on screen. */
+#app .app-side { height: 100vh; height: 100dvh; }
+@media (max-width: 760px) {
+  #app .app-side { height: 100dvh; max-height: 100dvh; }
+  /* The model sheet: Effort's levels open right under the Effort row (a side fly-out would land off the screen). */
+  #model-menu.open .mm-eff-parent .mm-eff-menu {
+    position: static !important; inset: auto !important; transform: none !important; width: auto !important;
+    min-width: 0 !important; max-width: none !important; margin: 4px 0 8px; box-shadow: none !important;
+    background: var(--surface-2); border-radius: 10px;
+  }
+  #model-menu.open .mm-eff-parent .mm-eff-menu::before { display: none; }
+  #model-menu.open .mm-eff-parent.open .pop-caret { transform: rotate(90deg); }
+  #model-menu.open .mm-eff-item { min-height: 44px; }
+}
+
+/* The "Use Kryex like an app" card on phones (web-host.js) */
+.kxw-install {
+  position: fixed; z-index: 99990; left: 12px; right: 12px; top: calc(52px + env(safe-area-inset-top, 0px));
+  display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; border-radius: 14px;
+  background: var(--surface-2); box-shadow: var(--shadow-pop, 0 12px 36px rgba(0,0,0,.35)), var(--ring-strong, 0 0 0 1px rgba(255,255,255,.1));
+}
+.kxw-install img { width: 36px; height: 36px; border-radius: 9px; flex: none; }
+.kxw-inst-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.kxw-inst-body b { font: 600 14px/1.25 var(--font-ui); color: var(--text-1); }
+.kxw-inst-text { font: 400 12.5px/1.35 var(--font-ui); color: var(--text-3); }
+.kxw-inst-go {
+  flex: none; height: 34px; padding: 0 14px; border: 0; border-radius: 9px; background: var(--accent); color: #fff;
+  font: 600 13px/1 var(--font-ui); cursor: pointer;
+}
+.kxw-inst-go[hidden] { display: none; }
+.kxw-inst-x { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--text-3); cursor: pointer; }
+
+/* The model sheet covers the screen bottom-up: the full-screen exit steps aside while it is open. */
+body:has(#model-menu.open) .kxw-fs-exit { display: none; }

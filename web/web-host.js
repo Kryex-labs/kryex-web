@@ -1142,6 +1142,62 @@
     document.addEventListener('pointerup', firstTap, true);
   }
 
+  /* ── Phones: Kryex as an app on the home screen ──────────────────────────
+     A browser only goes full screen after a tap, and some (iPhone Safari, in-app browsers) never do. Installed from
+     the home screen, Kryex always opens like an app: no address bar, no browser buttons. On a phone that isn't using
+     the installed app, a small card offers it once (x hides it for good on this device); "Install app" stays in the
+     account menu. Chrome / Edge on Android install in one tap; elsewhere the card says where the browser keeps it. */
+  {
+    const OFF = 'install-off';
+    let deferred = null, card = null;
+    const standalone = () => window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone === true;
+    const phone = () => window.matchMedia('(pointer: coarse) and (max-width: 820px)').matches;
+    const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const how = () => (ios ? 'In Safari, tap Share, then “Add to Home Screen”.'
+                           : 'Open your browser’s menu (⋮), then “Install app” or “Add to Home screen”.');
+    const install = async () => {
+      if (deferred) {
+        const d = deferred; deferred = null;
+        try { d.prompt(); const r = await d.userChoice; if (r?.outcome === 'accepted') { card?.remove(); card = null; } } catch { /* the browser said no */ }
+        return;
+      }
+      if (card) { card.querySelector('.kxw-inst-text').textContent = how(); card.querySelector('[data-inst="go"]').hidden = true; return; }
+      banner(how()); setTimeout(() => banner(''), 6000);
+    };
+    const showCard = () => {
+      if (card || standalone() || !phone() || store.get(OFF, false)) return;
+      card = document.createElement('div');
+      card.className = 'kxw-install';
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-label', 'Install Kryex');
+      card.innerHTML = '<img src="assets/img/app-icon-192.png" alt="" width="36" height="36">'
+        + '<div class="kxw-inst-body"><b>Use Kryex like an app</b><span class="kxw-inst-text">Full screen, straight from your home screen.</span></div>'
+        + '<button type="button" class="kxw-inst-go" data-inst="go">Install</button>'
+        + '<button type="button" class="kxw-inst-x" data-inst="x" aria-label="Not now"><svg class="ico ico-sm"><use href="#i-x"/></svg></button>';
+      card.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-inst]');
+        if (!b) return;
+        if (b.dataset.inst === 'x') { store.set(OFF, true); card.remove(); card = null; return; }
+        install();
+      });
+      document.body.appendChild(card);
+    };
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; });
+    window.addEventListener('appinstalled', () => { deferred = null; card?.remove(); card = null; });
+    window.addEventListener('load', () => setTimeout(showCard, 4000), { once: true });
+    const addItem = () => {
+      const lang = document.getElementById('menu-language');
+      if (!lang || document.getElementById('menu-install') || standalone()) return;
+      const b = document.createElement('button');
+      b.className = 'pop-item'; b.id = 'menu-install'; b.type = 'button';
+      b.innerHTML = '<svg class="ico ico-sm"><use href="#i-smartphone"/></svg> <span>Install app</span>';
+      b.addEventListener('click', () => { document.getElementById('account-menu')?.classList.remove('open'); install(); });
+      lang.parentElement.insertBefore(b, lang);
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addItem, { once: true });
+    else addItem();
+  }
+
   /* ── The message box's hint in the chosen language ──────────────────────
      The app keeps its English hint from startup and puts it back whenever a session opens (stream.js
      DEFAULT_PLACEHOLDER), over the translation. Whenever it shows that English default in another language, the

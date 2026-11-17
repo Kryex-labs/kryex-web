@@ -59,6 +59,14 @@ def main():
     html = swap(html, "<title>", "<meta name=\"robots\" content=\"noindex\">\n"
                 "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n"
                 "<link rel=\"icon\" type=\"image/png\" href=\"assets/img/kryex-agent-mark.png\">\n"
+                # A phone can install it as an app (home-screen icon, opens without the browser's bars).
+                "<link rel=\"manifest\" href=\"/assets/manifest.json\">\n"
+                "<meta name=\"theme-color\" content=\"#0b0b0d\">\n"
+                "<meta name=\"mobile-web-app-capable\" content=\"yes\">\n"
+                "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n"
+                "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\">\n"
+                "<meta name=\"apple-mobile-web-app-title\" content=\"Kryex\">\n"
+                "<link rel=\"apple-touch-icon\" href=\"/assets/img/app-icon-192.png\">\n"
                 f"<link rel=\"stylesheet\" href=\"web.css?v={ver('web.css')}\">\n<title>")
     # The desktop's window controls (minimise / maximise / close) have no meaning in a browser tab. Chat | Code, the
     # full-height sidebar and its top row are the desktop's own now (chat-code.js, .app-side, .side-head): one design.
@@ -77,6 +85,9 @@ def main():
     shutil.copy(HERE / "web" / "web-host.js", OUT / "web-host.js")
     shutil.copy(HERE / "web" / "web.css", OUT / "web.css")
     shutil.copy(HERE / "web" / "kryex-agent-mark.png", OUT / "assets" / "img" / "kryex-agent-mark.png")   # the Kryex coding agent mark
+    for icon in ("app-icon-192.png", "app-icon-512.png", "app-icon-maskable-512.png"):   # the installed app's icon
+        shutil.copy(HERE / "web" / icon, OUT / "assets" / "img" / icon)
+    shutil.copy(HERE / "web" / "manifest.json", OUT / "assets" / "manifest.json")
     shutil.copy(HERE / "build" / "upstream" / "UPSTREAM.json", OUT / "UPSTREAM.json")
     minify_and_compress(OUT)
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())
