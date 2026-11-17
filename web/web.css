@@ -162,11 +162,6 @@ html[data-kx-mode] .side-head .kx-tabs-wide { width: auto; margin: 0; flex: none
 html[data-kx-mode] .side-head .kx-tabs-wide button { flex: none; padding: 0 10px; }
 .side-head .kx-tabs-wide button .ico { display: none; }   /* words only up here: room for the name */
 
-/* Chat has room in the bar (no meter, no permission picker): the model's full name and its effort level show. */
-html[data-kx-mode="chat"] .composer-bar .model-name { max-width: min(62vw, 300px); }
-html[data-kx-mode="chat"] .composer-bar .model-chip .model-effort:not([hidden]) { display: inline; }
-html[data-kx-mode="chat"] .composer-bar .model-chip .model-mark { display: revert; }
-
 /* ── Phones: every control stays reachable and readable ─────────────────────────────────────────────── */
 @media (max-width: 560px) {
   /* Code's bar wraps to a second row instead of squeezing the model's name to a few letters. */
