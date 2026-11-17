@@ -166,11 +166,20 @@
     if (ready && !fromSnapshot && st.signed_in === false && !st.locked) reauth();
   });
 
+  // The LATEST wanted text wins: a message deferred until <body> exists must never come back after a later call
+  // cleared it (the machine can be ready while the page is still loading -- the setup note then stuck for good).
+  let bannerWant = '';
+  let bannerQueued = false;
   function banner(text) {
-    if (!document.body) {                       // the connection starts in <head>, before <body> exists
-      document.addEventListener('DOMContentLoaded', () => banner(text), { once: true });
+    bannerWant = text || '';
+    if (!document.body || document.readyState === 'loading') {   // the connection starts in <head>, before <body> exists
+      if (!bannerQueued) {
+        bannerQueued = true;
+        document.addEventListener('DOMContentLoaded', () => { bannerQueued = false; banner(bannerWant); }, { once: true });
+      }
       return;
     }
+    text = bannerWant;
     let el = document.getElementById('kx-web-banner');
     if (!text) { el?.remove(); return; }
     if (!el) {
@@ -728,7 +737,9 @@
         if (after) after.after(el); else bar.prepend(el);
       }
       el.innerHTML = '<svg class="ico ico-sm" aria-hidden="true"><use href="#i-folder"/></svg>'
-        + `<span>${esc(shown || 'Choose a repo')}</span><svg class="ico ico-xs" aria-hidden="true"><use href="#i-chevron-down"/></svg>`;
+        + `<span class="kxw-repo-full">${esc(shown || 'Choose a repo')}</span>`
+        + `<span class="kxw-repo-short">${esc(shown ? shown.split('/').pop() : 'Repo')}</span>`     // phones: just the repo's name
+        + '<svg class="ico ico-xs" aria-hidden="true"><use href="#i-chevron-down"/></svg>';
       el.title = shown ? `Working in ${shown}. Click to switch repo` : 'Connect GitHub and choose a repo';
       el.classList.toggle('kxw-repo-empty', !shown);
     }
@@ -1231,6 +1242,288 @@
       if (MODE !== 'chat') window.__kryexSwitchMode?.('chat');
       else document.getElementById('new-session-btn')?.click();
     });
+  }
+
+  /* ── Chat: files are files ──────────────────────────────────────────────
+     In Code a written file is a change to review (diff, Undo, Review). In Chat it is something Kryex made for the
+     person, so it shows like one: a card under the answer (name, kind, Download) and a panel beside the chat that
+     opens by itself when Kryex writes a file while you watch (a phone opens it only when you tap the card). The panel
+     shows the file with line numbers and highlighting: Copy, Download, Share as artifact (the same artifact sharing,
+     with the organization's policy), wider, close. Every file of the chat can be picked in the panel. */
+  {
+    const WROTE = /^(wrote|created|edited|updated|saved)\b/i;
+    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const base = (p) => String(p).split(/[\\/]/).pop();
+    const extOf = (p) => { const m = /\.([A-Za-z0-9]{1,8})$/.exec(base(p)); return m ? m[1].toUpperCase() : 'FILE'; };
+    const phone = () => window.matchMedia('(max-width: 760px)').matches;
+    const rpc = (path, body) => window.__rpc('POST', path, body || {});
+    const activeRoot = () => String(window.__kryexActiveConv?.()?.repoRoot || window.__kryexWorkspacePath || '');
+
+    // The files a cell's tools wrote: [{path, root}] in order, once each.
+    const filesOf = (cell) => {
+      const out = [], seen = new Set();
+      for (const row of cell.querySelectorAll('.tool-row')) {
+        const verb = row.querySelector('.t-verb')?.textContent.trim() || '';
+        const t = row.querySelector('.t-path[data-open-path]');
+        if (!t || !WROTE.test(verb)) continue;
+        const path = t.dataset.openPath;
+        if (!path || seen.has(path)) continue;
+        seen.add(path);
+        out.push({ path, root: t.dataset.repoRoot || '' });
+      }
+      return out;
+    };
+    const allFiles = () => {
+      const out = [], seen = new Set();
+      for (const cell of document.querySelectorAll('#stream .cell-assistant')) {
+        for (const f of filesOf(cell)) if (!seen.has(f.path)) { seen.add(f.path); out.push(f); }
+      }
+      return out;
+    };
+
+    /* the panel */
+    let panel = null, shown = null, shownText = '';
+    const buildPanel = () => {
+      if (panel) return panel;
+      const main = document.querySelector('.main');
+      if (!main) return null;
+      panel = document.createElement('aside');
+      panel.className = 'kxw-fpanel';
+      panel.hidden = true;
+      panel.setAttribute('aria-label', 'File');
+      panel.innerHTML = `<header class="kxw-fp-head">
+          <button type="button" class="kxw-fp-btn kxw-fp-back" data-fp="close" aria-label="Back to the chat"><svg class="ico ico-sm"><use href="#i-arrow-left"/></svg></button>
+          <span class="kxw-fp-ico"></span>
+          <button type="button" class="kxw-fp-title" data-fp="pick" aria-haspopup="menu"><b class="kxw-fp-name"></b><span class="kxw-fp-type"></span><svg class="ico ico-xs kxw-fp-pickchev"><use href="#i-chevron-down"/></svg></button>
+          <span class="kxw-fp-fill"></span>
+          <span class="kxw-fp-split"><button type="button" class="kxw-fp-btn kxw-fp-copy" data-fp="copy">Copy</button><button type="button" class="kxw-fp-btn kxw-fp-more" data-fp="more" aria-haspopup="menu" aria-label="More: download or share"><svg class="ico ico-xs"><use href="#i-chevron-down"/></svg></button></span>
+          <button type="button" class="kxw-fp-btn kxw-fp-wide" data-fp="wide" aria-label="Wider" title="Wider"><svg class="ico ico-sm"><use href="#i-expand"/></svg></button>
+          <button type="button" class="kxw-fp-btn kxw-fp-x" data-fp="close" aria-label="Close" title="Close"><svg class="ico ico-sm"><use href="#i-x"/></svg></button>
+        </header>
+        <div class="kxw-fp-body"><div class="kxw-fp-msg">Opening…</div></div>`;
+      main.appendChild(panel);
+      panel.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-fp]');
+        if (!b) return;
+        const act = b.dataset.fp;
+        if (act === 'close') closePanel();
+        else if (act === 'wide') panel.classList.toggle('wide');
+        else if (act === 'copy') copyFile(b);
+        else if (act === 'more') menu(b, [['Download as ' + extOf(shown.path), downloadFile], ['Share as artifact', shareFile]]);
+        else if (act === 'pick') {
+          const files = allFiles();
+          if (files.length > 1) menu(b, files.map((f) => [base(f.path), () => openFile(f)]), true);
+        }
+      });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel && !panel.hidden && !document.querySelector('.kxw-fp-menu')) closePanel(); });
+      return panel;
+    };
+    let menuEl = null;
+    const closeMenu = () => { menuEl?.remove(); menuEl = null; };
+    const menu = (anchor, items, left) => {
+      closeMenu();
+      menuEl = document.createElement('div');
+      menuEl.className = 'kxw-fp-menu' + (left ? ' left' : '');
+      menuEl.setAttribute('role', 'menu');
+      menuEl.innerHTML = items.map(([label], i) => `<button type="button" role="menuitem" data-i="${i}">${esc(label)}</button>`).join('');
+      menuEl.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (!b) return; closeMenu(); items[+b.dataset.i][1](); });
+      anchor.closest('header').appendChild(menuEl);
+      const r = anchor.getBoundingClientRect(), h = anchor.closest('header').getBoundingClientRect();
+      if (left) menuEl.style.left = `${Math.round(r.left - h.left)}px`; else menuEl.style.right = `${Math.round(h.right - r.right)}px`;
+      menuEl.querySelector('button')?.focus();
+    };
+    document.addEventListener('click', (e) => { if (menuEl && !e.target.closest('.kxw-fp-menu, [data-fp="more"], [data-fp="pick"]')) closeMenu(); });
+
+    const openFile = async (f) => {
+      if (!buildPanel()) return;
+      shown = { path: f.path, root: f.root || activeRoot() };
+      shownText = '';
+      panel.hidden = false;
+      document.documentElement.classList.add('kxw-fp-open');
+      panel.querySelector('.kxw-fp-name').textContent = base(f.path);
+      panel.querySelector('.kxw-fp-type').textContent = ' · ' + extOf(f.path);
+      panel.querySelector('.kxw-fp-ico').innerHTML = window.__kryexFileIcon ? window.__kryexFileIcon(base(f.path), 'file', 18) : '';
+      panel.querySelector('.kxw-fp-title').classList.toggle('many', allFiles().length > 1);
+      const body = panel.querySelector('.kxw-fp-body');
+      body.innerHTML = '<div class="kxw-fp-msg">Opening…</div>';
+      markCards();
+      const want = shown;
+      let res;
+      try { res = (await rpc('/code/file/read', { repo_path: want.root, path: want.path })).body || {}; } catch (e) { res = { error: e.message }; }
+      if (shown !== want) return;
+      if (res.error || typeof res.content !== 'string') {
+        body.innerHTML = `<div class="kxw-fp-msg">${esc(res.error ? `Couldn’t open this file: ${res.error}` : 'This file can’t be shown here. Download it instead.')}</div>`;
+        return;
+      }
+      shownText = res.content;
+      const lang = window.__kryexDetectLangByExt?.(want.path) || '';
+      const hl = window.__kryexHighlightCode ? window.__kryexHighlightCode(shownText, lang) : { html: esc(shownText) };
+      const lines = shownText.split('\n').length - (shownText.endsWith('\n') ? 1 : 0);
+      body.innerHTML = `<div class="kxw-fp-code"><pre class="kxw-fp-gutter" aria-hidden="true">${
+        Array.from({ length: Math.max(1, lines) }, (_, i) => i + 1).join('\n')}</pre><pre class="kxw-fp-text">${hl.html}</pre></div>`;
+    };
+    const closePanel = () => {
+      closeMenu();
+      if (panel) { panel.hidden = true; panel.classList.remove('wide'); }
+      shown = null;
+      document.documentElement.classList.remove('kxw-fp-open');
+      markCards();
+    };
+    const flash = (btn, text) => { const t = btn.textContent; btn.textContent = text; setTimeout(() => { btn.textContent = t; }, 1400); };
+    const copyFile = async (btn) => {
+      if (!shownText) return;
+      try { await navigator.clipboard.writeText(shownText); flash(btn, 'Copied'); } catch { flash(btn, 'Couldn’t copy'); }
+    };
+    // A file from the cloud machine to this device: read it, then hand the browser a download.
+    const download = async (f) => {
+      let text = f === shown ? shownText : '';
+      if (!text) {
+        const res = (await rpc('/code/file/read', { repo_path: f.root || activeRoot(), path: f.path })).body || {};
+        if (res.error || typeof res.content !== 'string') { banner(res.error ? `Couldn’t download: ${res.error}` : 'Couldn’t download this file.'); setTimeout(() => banner(''), 3000); return; }
+        text = res.content;
+      }
+      const url = URL.createObjectURL(new Blob([text], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url; a.download = base(f.path); a.rel = 'noopener';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    };
+    const downloadFile = () => shown && download(shown);
+    // Share = the file as an artifact page (the same store, links and sharing policy as every artifact), then the
+    // normal share dialog for it.
+    const shareFile = async () => {
+      if (!shown || !shownText) return;
+      const cv = window.__kryexActiveConv?.();
+      if (!cv?.convId) return;
+      const name = base(shown.path);
+      const html = `<main class="kx-page"><header class="kx-header"><div><span class="kx-eyebrow">${esc(extOf(shown.path))} file</span>`
+        + `<h1>${esc(name)}</h1><p class="kx-sub">Shared from Kryex Code</p></div></header>`
+        + `<section class="kx-card"><pre style="margin:0;overflow:auto;white-space:pre;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">${esc(shownText)}</pre></section></main>`;
+      let res;
+      try { res = await rpc('/code/artifact/save_user', { conv_id: cv.convId, artifact_id: '', title: name, html }); } catch (e) { res = { body: { error: e.message } }; }
+      const b = res?.body || {};
+      if (!b.ok) { banner(b.error ? `Couldn’t share: ${b.error}` : 'Couldn’t share this file.'); setTimeout(() => banner(''), 3000); return; }
+      closePanel();
+      window.__kryexShowPane?.('artifacts');
+      for (let i = 0; i < 30; i++) {
+        const btn = document.querySelector('[data-art="share"]');
+        if (btn && !btn.disabled) { btn.click(); break; }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    };
+
+    /* the cards under each answer */
+    const markCards = () => document.querySelectorAll('.kxw-file').forEach((c) => c.classList.toggle('active', !!shown && c.dataset.path === shown.path));
+    const renderCards = () => {
+      for (const cell of document.querySelectorAll('#stream .cell-assistant')) {
+        const files = filesOf(cell);
+        let box = cell.querySelector(':scope > .kxw-files');
+        const key = files.map((f) => f.path).join('\n');
+        if (!files.length) { box?.remove(); continue; }
+        // Always after the answer's text (the reply keeps growing below the tools while it streams).
+        const meta = cell.querySelector(':scope > .turn-meta');
+        if (box && (meta ? box.nextElementSibling !== meta : box !== cell.lastElementChild)) cell.insertBefore(box, meta || null);
+        if (box && box.dataset.key === key) continue;
+        if (!box) {
+          box = document.createElement('div');
+          box.className = 'kxw-files';
+          const meta = cell.querySelector(':scope > .turn-meta');
+          cell.insertBefore(box, meta || null);
+        }
+        box.dataset.key = key;
+        box.innerHTML = files.map((f) => `<div class="kxw-file" role="button" tabindex="0" data-path="${esc(f.path)}" data-root="${esc(f.root)}">`
+          + `<span class="kxw-file-ico">${window.__kryexFileIcon ? window.__kryexFileIcon(base(f.path), 'file', 26) : ''}</span>`
+          + `<span class="kxw-file-text"><b>${esc(base(f.path))}</b><span>${esc(extOf(f.path))}</span></span>`
+          + '<button type="button" class="kxw-file-dl" data-dl aria-label="Download" title="Download"><svg class="ico ico-sm"><use href="#i-download"/></svg></button></div>').join('');
+      }
+      markCards();
+    };
+    const seen = new Set();
+    let primed = false;
+    const autoOpen = () => {
+      // A file written while the person watches opens beside the chat (not on a phone: the card is there to tap).
+      const cv = window.__kryexActiveConv?.();
+      const files = allFiles();
+      const fresh = files.filter((f) => !seen.has(`${cv?.convId}:${f.path}`));
+      files.forEach((f) => seen.add(`${cv?.convId}:${f.path}`));
+      if (!primed || !fresh.length || !cv?.running || phone() || MODE !== 'chat') return;
+      openFile(fresh[fresh.length - 1]);
+    };
+    document.addEventListener('click', (e) => {
+      const card = e.target.closest?.('.kxw-file');
+      if (!card) return;
+      const f = { path: card.dataset.path, root: card.dataset.root };
+      if (e.target.closest('[data-dl]')) { e.stopPropagation(); download(f); return; }
+      openFile(f);
+    });
+    document.addEventListener('keydown', (e) => {
+      const card = e.target.closest?.('.kxw-file');
+      if (card && (e.key === 'Enter' || e.key === ' ') && !e.target.closest('[data-dl]')) { e.preventDefault(); card.click(); }
+    });
+    let queued = false;
+    const sync = () => {
+      queued = false;
+      if (MODE !== 'chat') { if (shown) closePanel(); return; }
+      renderCards();
+      autoOpen();
+    };
+    const soon = () => { if (!queued) { queued = true; requestAnimationFrame(sync); } };
+    const watch = () => {
+      const stream = document.getElementById('stream');
+      if (stream) new MutationObserver(soon).observe(stream, { childList: true, subtree: true, characterData: true });
+      sync();
+      setTimeout(() => { primed = true; }, 1500);           // what's already on screen at load never pops open
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch, { once: true });
+    else watch();
+    window.addEventListener('kxw:mode', soon);
+    window.addEventListener('kryex:conv-activated', () => {
+      // another chat: its files, not the last one's; the panel closes and nothing pops open for history
+      closePanel(); primed = false; setTimeout(() => { allFiles().forEach((f) => seen.add(`${window.__kryexActiveConv?.()?.convId}:${f.path}`)); primed = true; }, 1200);
+      soon();
+    });
+  }
+
+  /* ── Phones: full screen, like an app, with a small way out ───────────────
+     On a phone (Android Chrome and others that allow it) the first tap takes the page full screen, so it feels like
+     an app instead of a web page with the browser's bars around it. A small "Exit full screen" pill at the top (it
+     shrinks to an icon after a moment) leaves it; once someone leaves, it isn't forced again in this tab. Browsers
+     that don't allow it (iPhone Safari) simply stay as they are. */
+  {
+    const OFF = 'kxw-fs-off';
+    const can = () => typeof document.documentElement.requestFullscreen === 'function'
+      && window.matchMedia('(pointer: coarse) and (max-width: 820px)').matches
+      && !window.matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+    const off = () => { try { return sessionStorage.getItem(OFF) === '1'; } catch { return false; } };
+    let pill = null, shrink = 0;
+    const sync = () => {
+      const on = !!document.fullscreenElement;
+      document.documentElement.classList.toggle('kxw-fs', on);
+      if (!on) { pill?.remove(); pill = null; return; }
+      if (!pill) {
+        pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'kxw-fs-exit';
+        pill.setAttribute('aria-label', 'Exit full screen');
+        pill.innerHTML = '<svg class="ico ico-xs" aria-hidden="true"><use href="#i-x"/></svg><span>Exit full screen</span>';
+        pill.addEventListener('click', () => {
+          try { sessionStorage.setItem(OFF, '1'); } catch { /* storage blocked */ }
+          document.exitFullscreen?.().catch(() => {});
+        });
+        document.body.appendChild(pill);
+      }
+      pill.classList.remove('small');
+      clearTimeout(shrink);
+      shrink = setTimeout(() => pill?.classList.add('small'), 3500);
+    };
+    document.addEventListener('fullscreenchange', sync);
+    const firstTap = (e) => {
+      if (!can() || off() || document.fullscreenElement) return;
+      if (e.target.closest?.('a[href], input[type="file"]')) return;     // never swallow a link or a file pick
+      document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+      document.removeEventListener('pointerup', firstTap, true);
+    };
+    document.addEventListener('pointerup', firstTap, true);
   }
 
   /* ── The message box's hint in the chosen language ──────────────────────
