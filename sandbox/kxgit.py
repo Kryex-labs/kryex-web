@@ -55,11 +55,16 @@ def _basic() -> tuple[str, str] | None:
     return uid, f"{dev}.{cred}"
 
 
-def _env() -> dict:
+def _env(own_ops: bool = True) -> dict:
     """git's environment: an allow-list (kxenv), never sandboxd's (SANDBOX_TOKEN / SANDBOX_DATA_KEY). The device id
-    is passed under a plain name for the credential helper's fallback; no system config."""
+    is passed under a plain name for the credential helper's fallback; no system config. For sandboxd's own clone /
+    fetch (own_ops) the person's ~/.gitconfig is not read at all (GIT_CONFIG_GLOBAL=/dev/null): it is writable by the
+    agent and the terminal, so a planted url.insteadOf, http.proxy, include.path or filter could otherwise redirect or
+    run something in sandboxd's authenticated fetch. What sandboxd's git needs is passed on the command line
+    (git_argv). setup() writes that file (for the person's own git) and so keeps it."""
+    extra = {"GIT_CONFIG_GLOBAL": "/dev/null"} if own_ops else {}
     return kxenv.child_env(HOME, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
-                           KX_DEVICE_ID=os.environ.get("SANDBOX_DEVICE_ID", ""))
+                           KX_DEVICE_ID=os.environ.get("SANDBOX_DEVICE_ID", ""), **extra)
 
 
 def _helper() -> str:
@@ -72,11 +77,13 @@ def git_argv(*args: str) -> list:
     local = ["-c", "protocol.http.allow=always"] if CLOUD.startswith("http://") else []   # a local test cloud only
     return ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
             "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", *local,
-            "-c", "credential.helper=", "-c", f"credential.{CLOUD}.helper={_helper()}", *args]
+            "-c", "credential.helper=", "-c", f"credential.{CLOUD}.helper={_helper()}",
+            "-c", f"url.{PROXY}.insteadOf=https://github.com/", "-c", f"url.{PROXY}.insteadOf=git@github.com:",
+            "-c", "http.sslVerify=true", *args]
 
 
 def _git(*args: str) -> None:
-    subprocess.run(["git", *args], env=_env(), check=False, capture_output=True, timeout=20)
+    subprocess.run(["git", *args], env=_env(own_ops=False), check=False, capture_output=True, timeout=20)
 
 
 def setup() -> None:

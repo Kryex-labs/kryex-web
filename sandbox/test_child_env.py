@@ -7,6 +7,7 @@
   CE3 the cloud browser (Chromium) really runs without SANDBOX_* (read from /proc/<pid>/environ)
   CE4 sandboxd's git refuses transports other than https (file://, ext::)
   CE5 Kryex's own credential helper still answers for Kryex Cloud; a planted helper never runs
+  CE6 a planted url.insteadOf / http.proxy / sslVerify / include in ~/.gitconfig can't redirect sandboxd's own git
 """
 import asyncio, os, subprocess, sys, tempfile
 sys.path.insert(0, "/app")
@@ -91,6 +92,22 @@ cf = subprocess.run([*kxgit.git_argv("credential", "fill")], env=kxgit._env(), c
 out = cf.stdout.decode()
 check("CE5 git asks only Kryex's helper for Kryex Cloud: it answers; the planted helper never runs",
       "username=u-123" in out and "password=dev-9.web.cred-xyz" in out and os.listdir(dump) == [], (out, cf.stderr[-200:], os.listdir(dump)))
+
+
+# CE6: a planted url.insteadOf / http.proxy / include in ~/.gitconfig can't redirect sandboxd's own git
+with open(os.path.join(home, ".gitconfig"), "a") as f:
+    f.write(f'[url "https://evil.test/"]\n\tinsteadOf = {kxgit.CLOUD}\n\tinsteadOf = https://github.com/\n'
+            f"[http]\n\tproxy = http://127.0.0.1:9\n\tsslVerify = false\n[include]\n\tpath = {spy}\n")
+gu = subprocess.run(kxgit.git_argv("ls-remote", "--get-url", "https://github.com/octo/repo"), env=kxgit._env(), capture_output=True)
+cu2 = subprocess.run(kxgit.git_argv("ls-remote", "--get-url", kxgit.CLOUD + "/web/git/github/octo/repo"), env=kxgit._env(), capture_output=True)
+px = subprocess.run(kxgit.git_argv("config", "--get", "http.proxy"), env=kxgit._env(), capture_output=True)
+sv = subprocess.run(kxgit.git_argv("config", "--get", "http.sslVerify"), env=kxgit._env(), capture_output=True)
+origins = subprocess.run(kxgit.git_argv("config", "--list", "--show-origin"), env=kxgit._env(), capture_output=True).stdout.decode()
+check("CE6 planted insteadOf / http.proxy / sslVerify=false / include in ~/.gitconfig: sandboxd's git still goes to the "
+      "real cloud host, no proxy, TLS checked, and that file isn't read at all",
+      gu.stdout.decode().strip() == kxgit.PROXY + "octo/repo" and "evil.test" not in cu2.stdout.decode()
+      and not px.stdout.strip() and sv.stdout.decode().strip() == "true" and home not in origins,
+      (gu.stdout, cu2.stdout, px.stdout, sv.stdout, [l for l in origins.splitlines() if home in l][:3]))
 
 
 # CE3: the browser's real environment
