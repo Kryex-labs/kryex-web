@@ -22,6 +22,8 @@ import subprocess
 import sys
 from urllib.parse import urlparse
 
+import kxenv
+
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 CLOUD = (os.environ.get("KRYEX_CLOUD_URL") or "https://auth.kryexlabs.com").rstrip("/")
 PROXY = f"{CLOUD}/web/git/github/"
@@ -43,7 +45,7 @@ def _device_id() -> str:
         with open(f"{DATA_DIR}/roaming/Kryex/device.json", encoding="utf-8") as f:
             return str(json.load(f).get("device_id") or "")
     except Exception:
-        return os.environ.get("SANDBOX_DEVICE_ID", "")
+        return os.environ.get("KX_DEVICE_ID", "") or os.environ.get("SANDBOX_DEVICE_ID", "")
 
 
 def _basic() -> tuple[str, str] | None:
@@ -53,15 +55,35 @@ def _basic() -> tuple[str, str] | None:
     return uid, f"{dev}.{cred}"
 
 
+def _env() -> dict:
+    """git's environment: an allow-list (kxenv), never sandboxd's (SANDBOX_TOKEN / SANDBOX_DATA_KEY). The device id
+    is passed under a plain name for the credential helper's fallback; no system config."""
+    return kxenv.child_env(HOME, GIT_TERMINAL_PROMPT="0", GIT_CONFIG_NOSYSTEM="1",
+                           KX_DEVICE_ID=os.environ.get("SANDBOX_DEVICE_ID", ""))
+
+
+def _helper() -> str:
+    return f"!{sys.executable} {os.path.abspath(__file__)} credential"
+
+
+def git_argv(*args: str) -> list:
+    """git with what a planted config could otherwise run during sandboxd's own clone / fetch switched off: no hooks,
+    no fsmonitor, https only, and only Kryex's credential helper (an empty credential.helper first clears any other)."""
+    local = ["-c", "protocol.http.allow=always"] if CLOUD.startswith("http://") else []   # a local test cloud only
+    return ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", *local,
+            "-c", "credential.helper=", "-c", f"credential.{CLOUD}.helper={_helper()}", *args]
+
+
 def _git(*args: str) -> None:
-    subprocess.run(["git", *args], env={**os.environ, "HOME": HOME}, check=False, capture_output=True, timeout=20)
+    subprocess.run(["git", *args], env=_env(), check=False, capture_output=True, timeout=20)
 
 
 def setup() -> None:
     """Point git at the proxy for github.com, and at this helper for the proxy's host. Idempotent."""
     os.makedirs(HOME, exist_ok=True)
     os.makedirs(REPOS, exist_ok=True)
-    helper = f"!{sys.executable} {os.path.abspath(__file__)} credential"
+    helper = _helper()
     _git("config", "--global", "--replace-all", f"url.{PROXY}.insteadOf", "https://github.com/")
     _git("config", "--global", "--add", f"url.{PROXY}.insteadOf", "git@github.com:")
     _git("config", "--global", "--replace-all", f"credential.{CLOUD}.helper", "")       # no other helpers for us
@@ -102,16 +124,16 @@ async def clone(full_name: str) -> tuple[int, dict]:
     dest = repo_dir(full_name)
     if not dest:
         return 400, {"error": "That isn't a GitHub repo name (owner/repo)."}
-    env = {**os.environ, "HOME": HOME, "GIT_TERMINAL_PROMPT": "0"}
+    env = _env()
     if os.path.isdir(f"{dest}/.git"):
-        p = await asyncio.create_subprocess_exec("git", "-C", dest, "fetch", "--prune", "--quiet", env=env,
+        p = await asyncio.create_subprocess_exec(*git_argv("-C", dest, "fetch", "--prune", "--quiet"), env=env,
                                                  stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
         _, err = await asyncio.wait_for(p.communicate(), 300)
         return 200, {"ok": True, "path": dest, "existed": True,
                      "warning": "" if p.returncode == 0 else (err or b"").decode(errors="replace")[-300:]}
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    p = await asyncio.create_subprocess_exec("git", "clone", "--quiet", "--filter=blob:none",
-                                             f"https://github.com/{full_name}.git", dest, env=env,
+    p = await asyncio.create_subprocess_exec(*git_argv("clone", "--quiet", "--filter=blob:none",
+                                                      f"https://github.com/{full_name}.git", dest), env=env,
                                              stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     try:
         _, err = await asyncio.wait_for(p.communicate(), 900)

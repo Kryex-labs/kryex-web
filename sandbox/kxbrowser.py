@@ -22,6 +22,7 @@ Security (reviewed):
 """
 from __future__ import annotations
 
+import kxenv
 import asyncio
 import base64
 import itertools
@@ -128,7 +129,7 @@ class Browser:
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
                 stderr=open(os.path.join(self.profile, "chromium.log"), "wb"),
                 start_new_session=True,                 # its own process group: stop() ends every helper process too
-                env={**os.environ, "HOME": self.profile})
+                env=kxenv.child_env(self.profile))       # an allow-list: never sandboxd's SANDBOX_* secrets
             os.close(cmd_r)
             os.close(out_w)
             loop = asyncio.get_running_loop()
