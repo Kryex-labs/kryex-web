@@ -144,6 +144,45 @@ async def main():
           none_yet == [] and len(p4.k8s.patches) == 1 and p4.k8s.patches[0][0] == pvc_u
           and list(p4.k8s.patches[0][1]["metadata"]["annotations"]) == ["kryex/migrated"], p4.k8s.patches)
 
+    # ST5 a key is never cut from a nearly expired broker credential (2026-11-17: 4-minute keys -> a request per file)
+    import datetime as _dt
+
+    class FakeSource:
+        def __init__(self, left_s):
+            self.expiry = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=left_s)).replace(tzinfo=None)
+            self.refreshed = 0
+        @property
+        def valid(self):
+            return self.expiry > _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None)
+        def refresh(self, _req):
+            self.refreshed += 1
+            self.expiry = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=3600)).replace(tzinfo=None)
+
+    class FakeDown:
+        def __init__(self, source_credentials, credential_access_boundary):
+            self.src = source_credentials; self.token = None; self.expiry = None
+        def refresh(self, _req):
+            self.token = "down-tok"; self.expiry = self.src.expiry     # a downscoped key ends with its source
+
+    import importlib
+    real_store = importlib.reload(store)                 # the real storage_key (ST1 swapped in a fake)
+    real_src, real_down = real_store._source_creds, real_store.downscoped.Credentials
+    try:
+        store.downscoped.Credentials = FakeDown
+        near = FakeSource(240)
+        async def src_near(): return near
+        store._source_creds = src_near
+        k_near = await real_store.storage_key(NAME)
+        fresh = FakeSource(3000)
+        async def src_fresh(): return fresh
+        store._source_creds = src_fresh
+        k_fresh = await real_store.storage_key(NAME)
+    finally:
+        store._source_creds, store.downscoped.Credentials = real_src, real_down
+    check("ST5 a broker credential with 4 min left is refreshed first: the key gets ~1 h; a fresh one is used as is",
+          near.refreshed == 1 and k_near["expires_in"] > 3000 and fresh.refreshed == 0 and 2900 < k_fresh["expires_in"] <= 3000,
+          (near.refreshed, k_near, fresh.refreshed, k_fresh))
+
 
 asyncio.run(main())
 print(f"\n{PASS} passed, {FAIL} failed")

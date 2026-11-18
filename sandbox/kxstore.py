@@ -36,6 +36,7 @@ API = os.environ.get("KX_STORE_API", "https://storage.googleapis.com")
 BUCKET = os.environ.get("KX_STORE_BUCKET", "")
 PREFIX = os.environ.get("KX_STORE_PREFIX", "")           # "m/<machine>/"
 TOKEN_URL = os.environ.get("KX_STORE_TOKEN_URL", "")     # broker: POST -> {"token", "expires_in"}
+TOKEN_MIN_GAP_S = 20                                         # never ask for a new key more often while one still works
 MACHINE = os.environ.get("KX_MACHINE", "")
 FAST_S = float(os.environ.get("KX_STORE_FAST_S", "5"))
 FULL_S = float(os.environ.get("KX_STORE_FULL_S", "60"))
@@ -61,6 +62,9 @@ class Store:
         self.sandbox_token = sandbox_token
         self._token = os.environ.get("KX_STORE_TOKEN", "")
         self._token_exp = time.time() + 3000 if self._token else 0.0
+        self._token_margin = 300.0
+        self._token_asked = 0.0
+        self._token_lock = threading.Lock()        # parallel transfers share one key and one request for a new one
         self._lock = threading.Lock()              # one save at a time
         self.state: dict[str, list] = {}           # rel -> [size, mtime_ns, mode] as last saved
         self.total = 0
@@ -70,20 +74,37 @@ class Store:
 
     # ── access ──────────────────────────────────────────────────────────────
     def token(self) -> str:
-        if self._token and time.time() < self._token_exp - 300:
+        """The storage key, fetched again only when it is near its end. 'Near' is relative to how long it was given
+        for (a quarter of it, at most 5 minutes), never asked for more than once in TOKEN_MIN_GAP_S unless it has
+        really run out, and a key that still works is kept when asking for a new one fails -- so a short-lived key or
+        a busy broker can never turn every file into a request (2026-11-17: 962 refused in ten minutes)."""
+        now = time.time()
+        with self._token_lock:
+            if self._token and now < self._token_exp - self._token_margin:
+                return self._token
+            if not TOKEN_URL:
+                return self._token
+            usable = bool(self._token) and now < self._token_exp - 15
+            if usable and now - self._token_asked < TOKEN_MIN_GAP_S:
+                return self._token
+            self._token_asked = now
+            req = urllib.request.Request(TOKEN_URL, data=b"{}", method="POST", headers={
+                "Authorization": f"Bearer {self.sandbox_token}", "X-Kryex-Machine": MACHINE,
+                "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    j = json.loads(r.read().decode() or "{}")
+                if not j.get("token"):
+                    raise RuntimeError("the broker gave no storage key")
+            except Exception:
+                if usable:
+                    return self._token                # still good: use it, ask again later
+                raise
+            life = max(30.0, float(j.get("expires_in") or 3000))
+            self._token = j["token"]
+            self._token_exp = now + life
+            self._token_margin = min(300.0, life / 4)
             return self._token
-        if not TOKEN_URL:
-            return self._token
-        req = urllib.request.Request(TOKEN_URL, data=b"{}", method="POST", headers={
-            "Authorization": f"Bearer {self.sandbox_token}", "X-Kryex-Machine": MACHINE,
-            "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            j = json.loads(r.read().decode() or "{}")
-        if not j.get("token"):
-            raise RuntimeError("the broker gave no storage key")
-        self._token = j["token"]
-        self._token_exp = time.time() + float(j.get("expires_in") or 3000)
-        return self._token
 
     def _call(self, method: str, url: str, data=None, headers: dict | None = None, tries: int = 4, sink=None):
         """One API call with retries. data: bytes, or a callable returning a fresh file object (streamed, closed
@@ -102,7 +123,7 @@ class Store:
                 if e.code == 404:
                     return 404, b""
                 if e.code == 401 and i == 0:
-                    self._token_exp = 0.0
+                    self._token_exp = 0.0; self._token_asked = 0.0
                     h["Authorization"] = f"Bearer {self.token()}"
                     continue
                 if e.code in (429, 500, 502, 503, 504) and i < tries - 1:

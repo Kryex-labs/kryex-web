@@ -62,12 +62,29 @@ async def _source_creds():
         return _source
 
 
+SOURCE_MIN_LEFT_S = 900          # refresh the broker's own credential when it has less than this left
+
+
+def _utc_ts(dt) -> float:
+    """google-auth keeps expiry as a NAIVE datetime in UTC: never read it as local time."""
+    import calendar
+    return float(calendar.timegm(dt.utctimetuple())) if dt else 0.0
+
+
 async def storage_key(machine: str) -> dict:
-    """{"token", "expires_in"} for that machine's folder only."""
+    """{"token", "expires_in"} for that machine's folder only.
+
+    A downscoped key lives only as long as the broker's own credential it is cut from. Cut from one with a few minutes
+    left, every key handed out was already "about to expire", so each machine asked again on every file: 962 refused
+    requests in ten minutes on 2026-11-17, saves failing meanwhile. So the broker's credential is refreshed first
+    whenever it has under SOURCE_MIN_LEFT_S left, and every key comes out with close to an hour."""
     src = await _source_creds()
+    async with _source_lock:
+        if not src.valid or _utc_ts(getattr(src, "expiry", None)) - time.time() < SOURCE_MIN_LEFT_S:
+            await asyncio.to_thread(src.refresh, google.auth.transport.requests.Request())
     creds = downscoped.Credentials(source_credentials=src, credential_access_boundary=_boundary(machine))
     await asyncio.to_thread(creds.refresh, google.auth.transport.requests.Request())
-    exp = creds.expiry.timestamp() if creds.expiry else time.time() + 3000
+    exp = _utc_ts(creds.expiry) or time.time() + 3000
     return {"token": creds.token, "expires_in": max(60, int(exp - time.time()))}
 
 
