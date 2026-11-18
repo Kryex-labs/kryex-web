@@ -330,6 +330,9 @@ class Store:
             if i < attempts - 1:
                 if time.time() - start + pause_s > budget_s:
                     break
+                # Said BEFORE each retry: even if the machine is stopped mid-retry, the count is already in the logs.
+                left = 'an unknown number of' if total['pending'] < 0 else str(total['pending'])
+                self.log(f"kxstore: final save: retrying, {left} files pending")
                 time.sleep(pause_s)
         if total["pending"]:
             missing = "an unknown number of" if total["pending"] < 0 else str(total["pending"])
