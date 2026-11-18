@@ -7,6 +7,8 @@
   TK3 the broker refusing (429) while the key still works: the key is kept, no error
   TK4 the key has run out and the broker refuses: an error (nothing pretends to work)
   TK5 parallel transfers share one key: 16 threads at once -> one request
+  TK6 the broker is down and there's no key: one request, then a 5 s pause (no flood); then it asks again
+  TK7 the final save retries what it couldn't save, and names what's still missing in one clear log line
 """
 import json, os, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -88,6 +90,38 @@ s = fresh(); state.update(life=3600, status=200)
 ts = [threading.Thread(target=s.token) for _ in range(16)]
 [t.start() for t in ts]; [t.join() for t in ts]
 check("TK5 16 parallel transfers -> one request for the key", state["calls"] == 1, state["calls"])
+
+s = fresh(); state.update(life=3600, status=503)    # the broker is down and there's no key yet
+errs = 0
+for _ in range(100):
+    try:
+        s.token()
+    except Exception:
+        errs += 1
+check("TK6 broker down, no key: 100 files -> ONE request (then a 5 s pause), each file gets an error",
+      state["calls"] == 1 and errs == 100, (state["calls"], errs))
+s._token_failed_at -= 6
+try:
+    s.token()
+except Exception:
+    pass
+state.update(status=200)
+s._token_failed_at -= 6
+check("TK6b after the pause it asks again (and recovers once the broker answers)", state["calls"] == 2 and s.token() == "tok-3",
+      state["calls"])
+
+# TK7 the final save: retried while it can't save, then ONE clear line naming what's missing
+logs = []
+st = kxstore.Store(tempfile.mkdtemp(), lambda m: logs.append(m), "sbx")
+seq = [{"up": 3, "deleted": 0, "pending": 2}, {"up": 2, "deleted": 0, "pending": 0}]
+st.save = lambda full: seq.pop(0)
+r = st.final(pause_s=0.01)
+ok1 = r["pending"] == 0 and r["up"] == 5 and any("final save: 5 up" in m for m in logs)
+logs.clear()
+st.save = lambda full: (_ for _ in ()).throw(RuntimeError("no storage key right now"))
+r2 = st.final(pause_s=0.01)
+ok2 = any("FINAL SAVE INCOMPLETE" in m and "no storage key" in m for m in logs)
+check("TK7 final save: retried until done; if it can't, one 'FINAL SAVE INCOMPLETE' line with the reason", ok1 and ok2, logs)
 
 srv.shutdown()
 print(f"\n{PASS} passed, {FAIL} failed")

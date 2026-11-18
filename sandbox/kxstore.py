@@ -37,6 +37,7 @@ BUCKET = os.environ.get("KX_STORE_BUCKET", "")
 PREFIX = os.environ.get("KX_STORE_PREFIX", "")           # "m/<machine>/"
 TOKEN_URL = os.environ.get("KX_STORE_TOKEN_URL", "")     # broker: POST -> {"token", "expires_in"}
 TOKEN_MIN_GAP_S = 20                                         # never ask for a new key more often while one still works
+TOKEN_FAIL_PAUSE_S = 5                                       # after a refusal with no working key: wait before asking again
 MACHINE = os.environ.get("KX_MACHINE", "")
 FAST_S = float(os.environ.get("KX_STORE_FAST_S", "5"))
 FULL_S = float(os.environ.get("KX_STORE_FULL_S", "60"))
@@ -64,6 +65,7 @@ class Store:
         self._token_exp = time.time() + 3000 if self._token else 0.0
         self._token_margin = 300.0
         self._token_asked = 0.0
+        self._token_failed_at = 0.0
         self._token_lock = threading.Lock()        # parallel transfers share one key and one request for a new one
         self._lock = threading.Lock()              # one save at a time
         self.state: dict[str, list] = {}           # rel -> [size, mtime_ns, mode] as last saved
@@ -87,6 +89,10 @@ class Store:
             usable = bool(self._token) and now < self._token_exp - 15
             if usable and now - self._token_asked < TOKEN_MIN_GAP_S:
                 return self._token
+            if not usable and now - self._token_failed_at < TOKEN_FAIL_PAUSE_S:
+                # No working key and the broker just said no: don't ask again for every file (a broker outage must
+                # not turn into a flood of requests from every machine).
+                raise RuntimeError("no storage key right now (the broker refused moments ago)")
             self._token_asked = now
             req = urllib.request.Request(TOKEN_URL, data=b"{}", method="POST", headers={
                 "Authorization": f"Bearer {self.sandbox_token}", "X-Kryex-Machine": MACHINE,
@@ -97,9 +103,11 @@ class Store:
                 if not j.get("token"):
                     raise RuntimeError("the broker gave no storage key")
             except Exception:
+                self._token_failed_at = time.time()
                 if usable:
                     return self._token                # still good: use it, ask again later
                 raise
+            self._token_failed_at = 0.0
             life = max(30.0, float(j.get("expires_in") or 3000))
             self._token = j["token"]
             self._token_exp = now + life
@@ -303,14 +311,33 @@ class Store:
                     self.stats["migrated"] = True
             return {"up": up, "deleted": deleted, "pending": len(changed) - up}
 
-    def final(self) -> dict:
-        try:
-            r = self.save(full=True)
-            self.log(f"kxstore: final save: {r['up']} up, {r['deleted']} removed, {r['pending']} left")
-            return r
-        except Exception as e:
-            self.log(f"kxstore: final save failed: {e}")
-            return {"error": str(e)}
+    def final(self, attempts: int = 3, pause_s: float = 5.0, budget_s: float = 35.0) -> dict:
+        """The last save before the machine stops (it has about 60 s). Files that couldn't be saved (no storage key
+        for a moment, a busy store) are tried again a few times; whatever is still missing is named in ONE clear line
+        ("kxstore: FINAL SAVE INCOMPLETE ...") so it shows up in the logs."""
+        total = {"up": 0, "deleted": 0, "pending": 0}
+        last_err = ""
+        start = time.time()   # the machine has ~60 s to stop (gke.py); stay well inside it
+        for i in range(attempts):
+            try:
+                r = self.save(full=True)
+                total["up"] += r["up"]; total["deleted"] += r["deleted"]; total["pending"] = r["pending"]
+                if not r["pending"]:
+                    break
+            except Exception as e:
+                last_err = str(e)[:200]
+                total["pending"] = -1                # unknown: the save itself could not run
+            if i < attempts - 1:
+                if time.time() - start + pause_s > budget_s:
+                    break
+                time.sleep(pause_s)
+        if total["pending"]:
+            missing = "an unknown number of" if total["pending"] < 0 else str(total["pending"])
+            self.log(f"kxstore: FINAL SAVE INCOMPLETE: {missing} files not saved before the machine stopped"
+                     f"{f' (last error: {last_err})' if last_err else ''}")
+        else:
+            self.log(f"kxstore: final save: {total['up']} up, {total['deleted']} removed, 0 left")
+        return total
 
     def loop(self, stop: threading.Event):
         """The save loop (a thread): fast rounds every FAST_S, a full round every FULL_S."""
