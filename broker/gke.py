@@ -385,6 +385,11 @@ class GKEProvider:
             await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
             await self._wait_gone(name, timeout=60)
             # The older image may predate boot codes: it gets its secrets the old way (legacy), this once.
+            # TODO(2026-11-19, security review): remove this legacy branch in the release right after the one that
+            # introduced boot codes -- by then every image a machine can fall back to supports them.
+            log.error(json.dumps({"severity": "ERROR", "message": f"machine {name}: falling back to {old_image} WITH "
+                                  "its secrets in the pod env (legacy: that image may predate boot codes)",
+                                  "kx_event": "machine_legacy_secrets"}))
             await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
                 name, app_version, image=old_image, annotations={"kryex/upgrade-failed": IMAGE}, legacy=True))
             return await self._wait_ready(name)

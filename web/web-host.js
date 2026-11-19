@@ -1018,6 +1018,34 @@
      with the GitHub picker; and keeps the address (/chat or /code) in step. */
   const isCodeConv = (cv) => !!cv?.repoRoot && (String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS);
   try { localStorage.setItem('kryex.sidebarMode', MODE); } catch { /* private window */ }   // the address decides the tab
+  // Phones: the file viewer is the whole screen and its file list a drawer over the file (web.css). Picking a file
+  // closes the list; the viewer opens on the file itself, not half-covered by the list. The person's own choice
+  // (kryexFvExplorer, for wider screens) is left as it was.
+  const PHONE = () => matchMedia('(max-width: 760px)').matches;
+  function fvCloseTree() {
+    const side = document.getElementById('fv-sidebar'), btn = document.getElementById('fv-sidebar-btn');
+    if (!PHONE() || !side || !btn || !side.classList.contains('open')) return;
+    let keep = null;
+    try { keep = localStorage.getItem('kryexFvExplorer'); } catch { /* storage blocked */ }
+    btn.click();
+    try { if (keep === null) localStorage.removeItem('kryexFvExplorer'); else localStorage.setItem('kryexFvExplorer', keep); } catch { /* blocked */ }
+  }
+  document.addEventListener('click', (e) => {
+    if (e.target.closest?.('#fv-sidebar .fv-tree-file')) setTimeout(fvCloseTree, 0);
+  }, true);
+  function watchViewer() {             // only the viewer's own pane, only when it goes from hidden to shown
+    const pane = document.getElementById('pane-fileviewer');
+    if (!pane) return;
+    let shown = pane.style.display !== 'none';
+    new MutationObserver(() => {
+      const now = pane.style.display !== 'none';
+      if (now && !shown) setTimeout(() => { if (document.querySelector('#fv-tabs .fv-tab')) fvCloseTree(); }, 250);
+      shown = now;
+    }).observe(pane, { attributes: true, attributeFilter: ['style'] });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchViewer, { once: true });
+  else watchViewer();
+
   // Download on the web (chat-files.js hands over the file). iPhone / iPad: the share sheet ("Save to Files"), which
   // also works in the installed app, where a plain download link does nothing. When the sheet needs a fresh tap (the
   // file took a while to come from the machine), a small note offers it. Elsewhere a normal browser download.

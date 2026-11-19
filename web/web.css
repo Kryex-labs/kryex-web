@@ -315,3 +315,45 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
   html body .settings-sheet { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); }
 }
 .kxw-dl-note { display: flex; align-items: center; gap: 10px; }
+
+/* ── Phones: three fixes (2026-11-19) ───────────────────────────────────────────────────────────────────────────
+   1. Effort in the model sheet opens on the TAP only. A touch counts as hover / focus first, which showed the levels
+      mid-tap; the sheet (anchored at the bottom) grew upward, the finger was then over a level, and the tap picked it
+      and closed everything. Now the levels show only once the tap has toggled .open. */
+@media (max-width: 760px) {
+  #model-menu.open .mm-eff-parent:not(.open) .mm-eff-menu { display: none !important; }
+}
+/* 2. Long file paths, links and inline code wrap inside the screen (they pushed the conversation sideways).
+      Code blocks and tables keep scrolling inside themselves. */
+#stream :is(.cell-assistant, .cell-user) :is(p, li, td, th, blockquote, h1, h2, h3, h4, h5, h6) { overflow-wrap: anywhere; }
+#stream :is(.cell-assistant, .cell-user) :not(pre) > code,
+#stream :is(.cell-assistant, .cell-user) .t-path-link { overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
+@media (max-width: 760px) {
+  #stream { overflow-x: hidden; }
+  /* 3. A side pane (the file viewer, terminal, browser ...) is the whole screen on a phone, below the status bar,
+        with its own close button; the file viewer's file list is a drawer over the file (Files button), not a
+        column that leaves the file 100 px wide. */
+  #app .pane:not([style*="display: none"]):not([style*="display:none"]) {
+    position: fixed !important; z-index: 70; inset: env(safe-area-inset-top, 0px) 0 0 0 !important;
+    width: auto !important; height: auto !important; max-width: none !important; max-height: none !important;
+    border-radius: 0 !important; box-shadow: none !important; margin: 0 !important;
+  }
+  #app .pane-head { height: 48px; gap: 4px; }
+  #app .pane-head .btn-icon { min-width: 40px; min-height: 40px; }
+  #pane-fileviewer .fv-sidebar.open {
+    position: absolute; inset: 0 auto 0 0; z-index: 5; width: min(86vw, 320px) !important; max-width: none !important;
+    background: var(--surface-1); box-shadow: 0 0 40px rgba(0,0,0,.5);
+  }
+  #pane-fileviewer .fv-shell.tree-right .fv-sidebar.open { inset: 0 0 0 auto; }
+  #pane-fileviewer .fv-sidebar-resizer { display: none !important; }
+  #pane-fileviewer .fv-main { width: 100%; }
+  #fv-sidebar-btn { width: auto !important; padding: 0 10px !important; gap: 6px; display: inline-flex; align-items: center; }
+  #fv-sidebar-btn::after { content: "Files"; font: 500 13px/1 var(--font-ui); }
+  /* Room for what a phone needs (Files, Find, the file's menu with Download, Close): the change counter with its
+     arrows and Reload go (you scroll through the changes; the file reloads by itself when it changes). */
+  #app #fv-hunknav, #app #fv-diffsrc, #app #fv-reload-btn { display: none !important; }
+}
+/* The small "Exit full screen" (Android) never covers a full-screen pane's own header; it is back once the pane closes. */
+@media (max-width: 760px) {
+  body:has(#app .pane:not([style*="display: none"]):not([style*="display:none"])) .kxw-fs-exit { display: none; }
+}
