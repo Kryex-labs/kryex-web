@@ -656,6 +656,8 @@ async def watch_desktop(ws, u: dict, task):
 
 
 DESKTOP_RECHECK_S = 20
+DESKTOP_SETUP_FIRST = (b"Open app.kryexlabs.com in your browser once to set up your Kryex cloud machine, "
+                       b"then try again.")       # a WebSocket close reason: at most 123 bytes
 
 
 async def api_machine_wake(request):
@@ -864,7 +866,12 @@ async def ws_relay(request: web.Request):
                 if not st.get("signed_in") or st.get("user_id") != uid:
                     res = await finish_setup(request, uid, endpoint)
                     if res is None:
-                        await ws.close(code=4401, message=b"sign in again")
+                        if u.get("via") == "desktop":
+                            # Only a browser sign-in can set a new cloud machine up (it brings the person's session).
+                            # 4403: the desktop stops and shows this, instead of retrying forever (2026-11-19).
+                            await ws.close(code=4403, message=DESKTOP_SETUP_FIRST)
+                        else:
+                            await ws.close(code=4401, message=b"sign in again")
                         return ws
                     if not res.get("ok"):
                         if res.get("retry"):

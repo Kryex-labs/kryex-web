@@ -9,6 +9,8 @@
   DT6 a pass together with a session cookie -> nobody (refused)
   DT7 desktop /ws: not allowed -> closed 4403; allowed -> open and reports presence (like a browser); removed (re-check
       says no) -> closed; the browser's Remove drops it at once; a pass can't change Allowed computers
+  DT8 a desktop reaching a machine nobody set up yet (never opened in a browser): closed 4403 with "open
+      app.kryexlabs.com once" (the desktop stops and shows it; it used to retry ~20 times); a browser: 4401 as before
   DT5 routes: /api/machine/wake needs the pass or the cookie (+ same origin); /ws without the pass and without the
       same origin -> 403; /api/github/grants POST with a pass needs no Origin, with a cookie still does; a desktop
       the person removed can't list repos or allow one (the repo picker of a new cloud session)
@@ -166,6 +168,23 @@ async def ws_flow():
     A.current_user = real_cookie
     rp = await c.post("/api/desktop/computers", json={"device_id": "dev-1", "allowed": True}, headers=hdr)
     check("DT7e a pass can't change Allowed computers", rp.status == 401, rp.status)
+    # DT8: the machine isn't signed in as the person and there's nothing to sign it in with
+    A.DEV_SKIP_SIGNIN_TO_MACHINE = False
+    async def not_signed_in(endpoint, body, timeout=15): return {"signed_in": False}
+    A.machine_control = not_signed_in
+    async def nothing_to_finish(request, uid, endpoint): return None
+    A.finish_setup = nothing_to_finish
+    allowed["v"] = True
+    w8 = await c.ws_connect("/ws", headers=hdr)
+    m8 = await w8.receive(timeout=5)
+    reason = (m8.extra or "") if m8.type == WSMsgType.CLOSE else ""
+    check("DT8a desktop, machine never set up -> 4403 'open app.kryexlabs.com once' (fits a close reason)",
+          w8.close_code == 4403 and "app.kryexlabs.com" in reason and len(A.DESKTOP_SETUP_FIRST) <= 123, (w8.close_code, reason))
+    A.current_user = lambda r: {"uid": UID, "email": "x@y"}
+    w9 = await c.ws_connect("/ws", headers={"Origin": A.PUBLIC_ORIGIN})
+    m9 = await w9.receive(timeout=5)
+    check("DT8b a browser in the same case -> 4401 'sign in again' (unchanged)", w9.close_code == 4401, (w9.close_code, m9.extra))
+    A.current_user = real_cookie
     await c.close()
 
 asyncio.run(ws_flow())
