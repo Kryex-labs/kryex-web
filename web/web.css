@@ -357,3 +357,24 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
 @media (max-width: 760px) {
   body:has(#app .pane:not([style*="display: none"]):not([style*="display:none"])) .kxw-fs-exit { display: none; }
 }
+/* Touch screens: a code block's code scrolls sideways on its own and the line numbers simply sit beside it. The
+   shared layout pins the numbers (position: sticky) inside a box that scrolls both ways, and phone Chrome redrew
+   lines revealed later without the sideways offset: code over the numbers ("the line number and the code merge"). */
+@media (pointer: coarse) {
+  #stream .md-code .md-code-wrap { overflow-x: hidden; }
+  #stream .md-code .md-code-wrap > pre.md-code-gutter { position: static; }
+  #stream .md-code .md-code-wrap > pre.md-code-body { overflow-x: auto; min-width: 0; -webkit-overflow-scrolling: touch; }
+}
+/* Phones: an open menu is always above the side drawer (z 60) and a full-screen pane (z 70). The session filter
+   (#sess-view-menu, z 40) opened behind the drawer it belongs to and couldn't be tapped. */
+@media (max-width: 760px) {
+  .popover.open { z-index: 1000 !important; }
+}
+@media (max-width: 760px) {
+  /* The "Use Kryex like an app" card never covers the open drawer (it is back once the drawer closes). */
+  body:has(#app.app:not(.sidebar-collapsed)) .kxw-install { display: none; }
+}
+@media (max-width: 760px) {
+  /* ... nor does the small "Exit full screen" (it covered New session); back once the drawer closes. */
+  body:has(#app.app:not(.sidebar-collapsed)) .kxw-fs-exit { display: none; }
+}
