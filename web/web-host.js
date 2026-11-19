@@ -1018,6 +1018,18 @@
      with the GitHub picker; and keeps the address (/chat or /code) in step. */
   const isCodeConv = (cv) => !!cv?.repoRoot && (String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS);
   try { localStorage.setItem('kryex.sidebarMode', MODE); } catch { /* private window */ }   // the address decides the tab
+  // "Use your own API key" (limit card) lists the providers a key works with. On the web, "a model on this computer
+  // (Ollama, LM Studio)" would mean the cloud machine, where none runs: leave the on-computer ones out here.
+  function webProviderNames() {
+    const f = window.__kryexProviderNames;
+    if (typeof f !== 'function' || f.__kxwWeb) return;
+    const web = () => { const p = f() || {}; return { cloud: p.cloud || [], local: [] }; };
+    web.__kxwWeb = true;
+    window.__kryexProviderNames = web;
+  }
+  window.addEventListener('load', webProviderNames);
+  window.addEventListener('kryex:backend-ready', webProviderNames);
+
   // Phones: the file viewer is the whole screen and its file list a drawer over the file (web.css). Picking a file
   // closes the list; the viewer opens on the file itself, not half-covered by the list. The person's own choice
   // (kryexFvExplorer, for wider screens) is left as it was.
