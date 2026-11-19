@@ -64,7 +64,7 @@ def main():
                 "<meta name=\"theme-color\" content=\"#0b0b0d\">\n"
                 "<meta name=\"mobile-web-app-capable\" content=\"yes\">\n"
                 "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n"
-                "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\">\n"
+                "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black\">\n"
                 "<meta name=\"apple-mobile-web-app-title\" content=\"Kryex\">\n"
                 "<link rel=\"apple-touch-icon\" href=\"/assets/img/app-icon-192.png\">\n"
                 f"<link rel=\"stylesheet\" href=\"web.css?v={ver('web.css')}\">\n<title>")

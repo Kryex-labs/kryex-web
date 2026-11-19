@@ -1018,6 +1018,35 @@
      with the GitHub picker; and keeps the address (/chat or /code) in step. */
   const isCodeConv = (cv) => !!cv?.repoRoot && (String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS);
   try { localStorage.setItem('kryex.sidebarMode', MODE); } catch { /* private window */ }   // the address decides the tab
+  // Download on the web (chat-files.js hands over the file). iPhone / iPad: the share sheet ("Save to Files"), which
+  // also works in the installed app, where a plain download link does nothing. When the sheet needs a fresh tap (the
+  // file took a while to come from the machine), a small note offers it. Elsewhere a normal browser download.
+  const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  function kxwDownload(name, data) {
+    const blob = data instanceof Blob ? data : new Blob([data], { type: 'application/octet-stream' });
+    let file = null;
+    try { file = new File([blob], name, { type: blob.type || 'application/octet-stream' }); } catch { /* old browser */ }
+    if (IOS && file && navigator.canShare?.({ files: [file] })) {
+      const offer = () => {
+        document.querySelector('.kxw-note.kxw-dl-note')?.remove();
+        const n = document.createElement('div');
+        n.className = 'kxw-note kxw-dl-note'; n.setAttribute('role', 'status');
+        n.innerHTML = '<span></span><button type="button" class="btn btn-primary btn-sm">Save</button>'
+          + '<button type="button" class="btn btn-icon" aria-label="Dismiss">×</button>';
+        n.querySelector('span').textContent = `${name} is ready.`;
+        n.querySelector('.btn-primary').addEventListener('click', () => { n.remove(); navigator.share({ files: [file] }).catch(() => {}); });
+        n.querySelector('.btn-icon').addEventListener('click', () => n.remove());
+        document.body.appendChild(n);
+      };
+      navigator.share({ files: [file] }).catch((e) => { if (e && e.name === 'NotAllowedError') offer(); });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
   window.__kryexChatCodeHost = {
     enabled: () => true,                                    // every web account has Chat | Code
     isCode: (row) => isCodeSession(row),
@@ -1034,6 +1063,7 @@
     onSwitched: (to) => { if (to === 'code') { initCode(); window.__kxwCodeShown?.(); } },
     // A chat runs in Auto on the web (the cloud machine is isolated); where the org forbids Auto, the person's own mode.
     chatPermMode: (chosen) => ((window.__kryexModeAllowed?.('auto') ?? true) ? 'auto' : chosen),
+    downloadFile: (name, data) => kxwDownload(name, data),
   };
   let fromHistory = false;
   window.addEventListener('kryex:mode', (e) => {

@@ -306,3 +306,12 @@ html, body { height: 100%; }
 
 /* The model sheet covers the screen bottom-up: the full-screen exit steps aside while it is open. */
 body:has(#model-menu.open) .kxw-fs-exit { display: none; }
+
+/* Installed on an iPhone / iPad (home screen): the top bar, the drawer and Settings start below the status bar
+   (clock, signal, battery), never under it. 0 everywhere else. */
+#app.app { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); }
+@media (max-width: 760px) {
+  .app-side { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); }
+  html body .settings-sheet { box-sizing: border-box; padding-top: env(safe-area-inset-top, 0px); }
+}
+.kxw-dl-note { display: flex; align-items: center; gap: 10px; }
