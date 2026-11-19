@@ -713,6 +713,34 @@ async def api_machine_store_token(request):
     return web.json_response(key, headers={"Cache-Control": "no-store"})
 
 
+async def api_machine_boot(request):
+    """A machine starting up trades its one-time boot code for its secrets (gke.py boot_exchange): only from the
+    machines' own address, never a browser, once per pod start. Logged either way."""
+    if request.headers.get("Origin") or not from_machines(request):
+        log.warning("machine boot refused: not from the machines' address (%s)", client_ip(request)[:45])
+        return json_error(403, "Forbidden.")
+    machine = request.headers.get("X-Kryex-Machine", "")[:40]
+    auth = request.headers.get("Authorization", "")
+    boot = auth[7:] if auth.startswith("Bearer ") else ""
+    if (r := limited(f"boot:{machine}", 10, 300)) is not None or \
+            (r := limited(f"ip:{client_ip(request)}:boot", 120, 300)) is not None:
+        return r
+    if not hasattr(machines, "boot_exchange"):
+        return json_error(404, "Not found.")
+    try:
+        got = await machines.boot_exchange(machine, boot[:200])
+    except Exception as e:
+        log.warning("machine boot for %s failed: %s", machine[:12], e)
+        return json_error(503, "Unavailable right now.")
+    if not got:
+        log.warning(json.dumps({"severity": "WARNING", "message": f"machine boot refused for {machine[:24]} "
+                                "(wrong, used or expired code)", "kx_event": "machine_boot_refused"}))
+        return json_error(403, "Forbidden.")
+    log.info(json.dumps({"severity": "NOTICE", "message": f"machine {machine[:24]}: boot code traded",
+                         "kx_event": "machine_boot"}))
+    return web.json_response(got, headers={"Cache-Control": "no-store"})
+
+
 async def api_machine(request):
     """{"updated_at": seconds} -- when the person's cloud machine was last replaced by a newer image (0 = never), so the
     page can say once that anything running then was stopped and their files are kept."""
@@ -989,6 +1017,7 @@ def build_app() -> web.Application:
     app.router.add_get("/api/machine", api_machine)
     app.router.add_post("/api/machine/wake", api_machine_wake)
     app.router.add_post("/api/machine/store-token", api_machine_store_token)
+    app.router.add_post("/api/machine/boot", api_machine_boot)
     app.router.add_get("/api/desktop/computers", api_desktop_computers)
     app.router.add_post("/api/desktop/computers", api_desktop_computers)
     app.router.add_get("/api/github/repos", api_github_repos)

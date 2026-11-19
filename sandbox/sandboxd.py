@@ -12,8 +12,10 @@ Security (docs/SECURITY.md):
   * The backend runs as this (non-root) user with its data under /data; no cloud credentials exist in the pod.
 
 Environment (set by the broker when it creates the pod):
-  SANDBOX_TOKEN     secret the broker must present (required)
-  SANDBOX_DATA_KEY  base64 32-byte key for the backend's secret store (required)
+  SANDBOX_BOOT      a one-time boot code; traded at KX_BOOT_URL (with KX_MACHINE) for the two secrets below, before
+                    anything else starts. They then live in this process's memory only (see boot_exchange).
+  SANDBOX_TOKEN     secret the broker must present -- only from the env for local tests and the legacy fallback pod
+  SANDBOX_DATA_KEY  base64 32-byte key for the backend's secret store (same)
   BACKEND_DIR       where http_server.py lives (default /app/backend)
   DATA_DIR          persistent session data (default /data)
   KRYEX_APP_VERSION reported to Kryex Cloud (default web)
@@ -45,6 +47,8 @@ import re as _re  # noqa: E402
 
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 DATA_KEY = os.environ.get("SANDBOX_DATA_KEY", "")
+BOOT_URL = os.environ.get("KX_BOOT_URL", "")
+MACHINE = os.environ.get("KX_MACHINE", "")
 BACKEND_DIR = os.environ.get("BACKEND_DIR", "/app/backend")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 PORT = int(os.environ.get("PORT", "8080"))
@@ -309,8 +313,9 @@ def process_request(conn: ServerConnection, request: Request) -> Response | None
     if request.headers.get("Origin") is not None:
         return conn.respond(403, "forbidden\n")
     # Only the broker, from outside this machine. Code running here (the agent, a terminal, its browser) runs as the
-    # same user as this server and could find the token (it is in the container's environment, which tini and any
-    # process can read): a connection from this machine itself (loopback, or its own address) is refused whatever
+    # same user as this server. The token is no longer in the container's environment (only a used boot code is,
+    # boot_exchange), but defence in depth: a connection from this machine itself (loopback, or its own address) is
+    # refused whatever
     # token it carries -- so nothing on the machine can type into the person's terminal or drive their browser tab.
     if _from_this_machine(conn):
         return conn.respond(403, "forbidden\n")
@@ -539,6 +544,39 @@ def _not_dumpable():
         log("could not make this process non-dumpable:", e)
 
 
+def boot_exchange(boot: str) -> bool:
+    """The one-time boot code -> this machine's secrets (broker /api/machine/boot), into memory only.
+
+    Why: everything on the machine runs as one user, so a secret in the pod's env sat in /proc/1/environ (tini) where
+    the agent could read it (security review 2026-11-19). Now PID 1's environ holds only this code, used up by the
+    time anything else runs. Removing SANDBOX_BOOT from os.environ below only keeps it out of children's env: it does
+    NOT change /proc/<pid>/environ (the original env block) -- nothing may rely on that; the protection is that the
+    code is single-use, and that this process is non-dumpable (_not_dumpable)."""
+    global TOKEN, DATA_KEY
+    import urllib.error
+    import urllib.request
+    for attempt in range(8):                              # ~1 minute: the broker may be busy starting up
+        req = urllib.request.Request(BOOT_URL, data=b"{}", method="POST",
+                                     headers={"Authorization": f"Bearer {boot}", "X-Kryex-Machine": MACHINE,
+                                              "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                j = json.loads(r.read() or b"{}")
+            if j.get("token") and j.get("data_key"):
+                TOKEN, DATA_KEY = str(j["token"]), str(j["data_key"])
+                return True
+            log("boot: the broker's answer had no secrets")
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403, 404):                # wrong, used or expired: retrying can't help
+                log(f"boot: refused ({e.code}): stopping (the broker starts a fresh machine next time)")
+                return False
+            log(f"boot attempt {attempt + 1}: {e.code}")
+        except Exception as e:
+            log(f"boot attempt {attempt + 1}: {e}")
+        time.sleep(min(2 ** attempt, 15))
+    return False
+
+
 async def restore_files() -> bool:
     """Bring the person's files back from Cloud Storage before anything runs. If storage can't be reached, refuse to
     start rather than run on an empty /data (whose saves could make the saved copy look emptier than it is)."""
@@ -554,6 +592,13 @@ async def restore_files() -> bool:
 
 async def main():
     _not_dumpable()
+    boot = os.environ.pop("SANDBOX_BOOT", "")
+    if boot:
+        if not (BOOT_URL and MACHINE and await asyncio.to_thread(boot_exchange, boot)):
+            log("boot: no secrets for this machine: refusing to start")
+            sys.exit(4)
+        if store:
+            store.sandbox_token = TOKEN
     if not TOKEN:
         log("SANDBOX_TOKEN is not set: refusing to start")
         sys.exit(2)

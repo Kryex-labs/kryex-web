@@ -40,6 +40,10 @@ class FakeK8s:
         p = path.split("?")[0]
         if p.endswith(f"/secrets/{NAME}"):
             return (200, self.secret) if method == "GET" else (201, {})
+        if p.endswith("/secrets") and method == "POST":           # a pod's one-time boot code (<name>-boot)
+            return 201, body
+        if p.endswith(f"/secrets/{NAME}-boot"):
+            return 404, {}
         if "/persistentvolumeclaims/" in p:
             return 404, {}
         if p.endswith("/pods") and method == "GET":

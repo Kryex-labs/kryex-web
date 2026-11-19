@@ -79,7 +79,7 @@ async def main():
 
     p = provider("repo/sandbox:old")
     ep = await p.ensure("u1", lambda d: "v", may_upgrade=yes)
-    deleted = [c for c in p.k8s.calls if c[0] == "DELETE"]
+    deleted = [c for c in p.k8s.calls if c[0] == "DELETE" and c[1] != "secrets"]   # (the old boot code goes too)
     check("UP2 older image + yes: asked with the running machine, deleted, created with the new image",
           asked == ["ws://10.0.0.5:8080"] and len(deleted) == 1 and deleted[0][1] == "pods"
           and p.k8s.pod["spec"]["containers"][0]["image"] == "repo/sandbox:new" and ep.ws_url == "ws://10.0.0.9:8080"

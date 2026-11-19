@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import os
+import secrets as pysecrets
 import ssl
 import tempfile
 import time
@@ -116,8 +119,20 @@ def size_of(pod: dict) -> str:
     return s if s in SIZES else "code"
 
 
+# The machine's real secrets (SANDBOX_TOKEN, SANDBOX_DATA_KEY) are never in its pod spec: everything on the machine
+# runs as one user and could read them from /proc/1/environ (security review 2026-11-19). The pod gets a ONE-TIME boot
+# code instead; sandboxd trades it at /api/machine/boot for the secrets, before the backend, terminal or browser
+# start, and holds them in memory only. The code is stored as a hash in its own Secret (<name>-boot), expires after
+# BOOT_TTL_S, and is used up by deleting that Secret with a resourceVersion precondition (one trade can win).
+BOOT_TTL_S = int(os.environ.get("MACHINE_BOOT_TTL_S", "600"))
+
+
+def _boot_hash(boot: str) -> str:
+    return hashlib.sha256(b"kryex-machine-boot:" + boot.encode()).hexdigest()
+
+
 def _pod_doc(name: str, app_version: str, image: str | None = None, annotations: dict | None = None,
-             own_disk: bool = True, size: str = "code") -> dict:
+             own_disk: bool = True, size: str = "code", boot: str = "", legacy: bool = False) -> dict:
     """own_disk=True: /data is the person's own disk (PVC), as before. False: /data is the node's fast temporary disk
     and the person's files live in Cloud Storage (sandbox/kxstore.py restores them on start, saves them as they
     change and once more when the machine stops -- hence the longer grace period)."""
@@ -125,8 +140,12 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
         return {"name": var, "valueFrom": {"secretKeyRef": {"name": name, "key": key}}}
     storage_env = ([{"name": "KX_STORE_BUCKET", "value": store.BUCKET},
                     {"name": "KX_STORE_PREFIX", "value": store.prefix(name)},
-                    {"name": "KX_STORE_TOKEN_URL", "value": f"{PUBLIC_ORIGIN}/api/machine/store-token"},
-                    {"name": "KX_MACHINE", "value": name}] if store.enabled() else [])
+                    {"name": "KX_STORE_TOKEN_URL", "value": f"{PUBLIC_ORIGIN}/api/machine/store-token"}]
+                   if store.enabled() else [])
+    # legacy: only for going back to an older image after a failed upgrade (it reads the secrets from its env).
+    secret_env = ([from_secret("SANDBOX_TOKEN", "token"), from_secret("SANDBOX_DATA_KEY", "data_key")] if legacy else
+                  [{"name": "SANDBOX_BOOT", "value": boot},
+                   {"name": "KX_BOOT_URL", "value": f"{PUBLIC_ORIGIN}/api/machine/boot"}])
     data_volume = ({"name": "data", "persistentVolumeClaim": {"claimName": f"{name}-data"}} if own_disk
                    else {"name": "data", "emptyDir": {"sizeLimit": TEMP_DATA}})
     ephemeral = "2Gi" if own_disk else TEMP_EPHEMERAL
@@ -148,7 +167,7 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
             "containers": [{
                 "name": "machine", "image": image or IMAGE, "imagePullPolicy": "IfNotPresent",
                 "ports": [{"containerPort": 8080}],
-                "env": [from_secret("SANDBOX_TOKEN", "token"), from_secret("SANDBOX_DATA_KEY", "data_key"),
+                "env": [*secret_env, {"name": "KX_MACHINE", "value": name},
                         from_secret("SANDBOX_DEVICE_ID", "device_id"),
                         {"name": "KRYEX_APP_VERSION", "value": app_version},
                         {"name": "KRYEX_CLOUD_URL", "value": KRYEX_CLOUD_URL},
@@ -185,6 +204,40 @@ class GKEProvider:
         if st not in (200, 201):
             raise RuntimeError(f"secret create failed: {st} {j.get('message', '')[:200]}")
         return s
+
+    async def _new_boot(self, name: str) -> str:
+        """A fresh one-time boot code for the pod about to be created (any earlier one is dropped)."""
+        boot = pysecrets.token_urlsafe(32)
+        await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{name}-boot")
+        doc = _secret_doc(f"{name}-boot", {"hash": _boot_hash(boot), "exp": str(int(time.time()) + BOOT_TTL_S)})
+        st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/secrets", doc)
+        if st not in (200, 201):
+            raise RuntimeError(f"boot code create failed: {st} {j.get('message', '')[:200]}")
+        return boot
+
+    async def boot_exchange(self, machine: str, boot: str) -> dict | None:
+        """The machine's one-time boot code -> its secrets, once: the code's Secret is deleted only if unchanged since
+        it was read (two trades: one wins). A wrong, used or expired code -> None."""
+        if not store.MACHINE_RE.fullmatch(machine or "") or not boot:
+            return None
+        st, b = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{machine}-boot")
+        if st != 200:
+            return None
+        d = {k: base64.b64decode(v).decode() for k, v in (b.get("data") or {}).items()}
+        rv = (b.get("metadata") or {}).get("resourceVersion", "")
+        if not d.get("hash") or not hmac.compare_digest(d["hash"], _boot_hash(boot)):
+            return None
+        gone = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": {"resourceVersion": rv}}
+        st, _ = await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{machine}-boot", gone)
+        if st not in (200, 202):
+            return None                                   # another trade won, or it was replaced meanwhile
+        if time.time() > int(d.get("exp") or 0):
+            return None                                   # expired: used up all the same
+        st, j = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{machine}")
+        if st != 200:
+            return None
+        sec = {k: base64.b64decode(v).decode() for k, v in (j.get("data") or {}).items()}
+        return {"token": sec.get("token", ""), "data_key": sec.get("data_key", "")} if sec.get("token") else None
 
     async def _ensure_pvc(self, name: str):
         st, _ = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/persistentvolumeclaims/{name}-data")
@@ -297,9 +350,10 @@ class GKEProvider:
                 if await self._running_count() >= MAX_MACHINES:
                     raise CapacityError("Kryex web is at capacity right now. Please try again in a few minutes.")
                 own_disk = await self._own_disk(name)
+                boot = await self._new_boot(name)
                 st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods",
                                            _pod_doc(name, app_version_for(secrets["device_id"]), own_disk=own_disk,
-                                                    size=size))
+                                                    size=size, boot=boot))
                 if st not in (200, 201, 409):
                     raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
             ip = await self._wait_ready(name)
@@ -315,9 +369,10 @@ class GKEProvider:
         grace = 5 if own_disk else 45                      # temporary disk: let the final save finish
         await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds={grace}")
         await self._wait_gone(name, timeout=60 + grace)
+        boot = await self._new_boot(name)
         st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
             name, app_version, annotations={"kryex/updated-at": str(now), "kryex/updated-from": old_image},
-            own_disk=own_disk, size=size))
+            own_disk=own_disk, size=size, boot=boot))
         try:
             if st not in (200, 201, 409):
                 raise RuntimeError(f"create failed: {st} {j.get('message', '')[:200]}")
@@ -329,8 +384,9 @@ class GKEProvider:
                                   f"({e}); going back to {old_image}", "kx_event": "machine_upgrade_failed"}))
             await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
             await self._wait_gone(name, timeout=60)
+            # The older image may predate boot codes: it gets its secrets the old way (legacy), this once.
             await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
-                name, app_version, image=old_image, annotations={"kryex/upgrade-failed": IMAGE}))
+                name, app_version, image=old_image, annotations={"kryex/upgrade-failed": IMAGE}, legacy=True))
             return await self._wait_ready(name)
 
     async def _wait_gone(self, name: str, timeout: float = 30):
@@ -357,7 +413,7 @@ class GKEProvider:
     async def delete(self, user_id: str):
         """The person deleted their cloud machine: pod, disk and secrets go."""
         name = machine_name(user_id)
-        for path in (f"pods/{name}", f"persistentvolumeclaims/{name}-data", f"secrets/{name}"):
+        for path in (f"pods/{name}", f"persistentvolumeclaims/{name}-data", f"secrets/{name}", f"secrets/{name}-boot"):
             await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/{path}")
         await store.delete_folder(name)                # and their files in Cloud Storage, old versions included
 
