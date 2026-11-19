@@ -376,7 +376,10 @@ class GKEProvider:
         try:
             if st not in (200, 201, 409):
                 raise RuntimeError(f"create failed: {st} {j.get('message', '')[:200]}")
-            ip = await self._wait_ready(name, timeout=180)
+            # Up to 7 minutes: a machine brings the person's files back from storage before it answers, and a big
+            # workspace took 3+ minutes (2026-11-19: an upgrade gave up at 180 s, then restored all over again on
+            # the old image). A machine that really fails still falls back at once (_wait_ready sees it stop).
+            ip = await self._wait_ready(name, timeout=420)
             self.updated_at[name] = now
             return ip
         except Exception as e:

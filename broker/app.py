@@ -535,12 +535,15 @@ async def cloud_signed(uid: str, method: str, path: str, body: bytes = b"", time
 
 
 async def _cloud_github(u: dict, method: str, path: str, body: bytes = b"") -> web.Response:
+    # Kryex Cloud answers these (repos, grants): the machine's device id signs the call, nothing more. Never
+    # machines.ensure(): it waits behind a machine that is starting or being upgraded (restoring files can take
+    # minutes), and the page's 15 s polls piled up for half an hour, then 503 (2026-11-19).
     try:
-        endpoint = await machines.ensure(u["uid"], lambda dev: web_credential(u["uid"], dev))
+        device_id = await machines.device_id(u["uid"])
     except Exception as e:
-        log.warning("github: machine unavailable for %s: %s", u["uid"][:8], e)
-        return json_error(503, "Your Kryex cloud machine is starting. Try again in a moment.")
-    headers = broker_headers(u["uid"], endpoint.device_id, method, path, body)
+        log.warning("github: machine id unavailable for %s: %s", u["uid"][:8], e)
+        return json_error(503, "GitHub isn't available right now. Try again in a moment.")
+    headers = broker_headers(u["uid"], device_id, method, path, body)
     if body:
         headers["Content-Type"] = "application/json"
     try:

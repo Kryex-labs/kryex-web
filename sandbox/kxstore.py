@@ -23,6 +23,7 @@ MAX_TOTAL stops taking new files (logged) so one runaway build can't fill the bu
 from __future__ import annotations
 
 import concurrent.futures as cf
+import http.client
 import json
 import os
 import stat
@@ -114,31 +115,64 @@ class Store:
             self._token_margin = min(300.0, life / 4)
             return self._token
 
+    # One kept-alive connection per worker thread and host. A new TLS connection per file cost ~0.2 s of a small
+    # machine's CPU: 10,000 files took 144 s to restore and a machine upgrade timed out (2026-11-19).
+    _conns = threading.local()
+
+    def _conn(self, scheme: str, netloc: str, fresh: bool = False):
+        pool = getattr(self._conns, "pool", None)
+        if pool is None:
+            pool = self._conns.pool = {}
+        key = (scheme, netloc)
+        c = pool.get(key)
+        if c is not None and fresh:
+            c.close(); c = None
+        if c is None:
+            cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+            c = pool[key] = cls(netloc, timeout=120)
+        return c
+
     def _call(self, method: str, url: str, data=None, headers: dict | None = None, tries: int = 4, sink=None):
-        """One API call with retries. data: bytes, or a callable returning a fresh file object (streamed, closed
-        after). sink: a callable(response) that streams the body somewhere instead of returning it."""
+        """One API call with retries, over this thread's kept-alive connection. data: bytes, or a callable returning a
+        fresh file object (streamed, closed after). sink: a callable(response) that streams the body somewhere
+        instead of returning it. Errors as before: 404 -> (404, b""); others raise urllib.error.HTTPError."""
         h = {"Authorization": f"Bearer {self.token()}", **(headers or {})}
+        u = urllib.parse.urlsplit(url)
+        path = u.path + ("?" + u.query if u.query else "")
         delay = 0.5
+        fresh = False
         for i in range(tries):
             body = data() if callable(data) else data
             if body is not None and not isinstance(body, (bytes, bytearray)):
                 h["Content-Length"] = str(os.fstat(body.fileno()).st_size)
-            req = urllib.request.Request(url, data=body, method=method, headers=h)
+            elif body is None and method in ("POST", "PUT"):
+                h["Content-Length"] = "0"
             try:
-                with urllib.request.urlopen(req, timeout=120) as r:
-                    return r.status, (sink(r) if sink else r.read())
-            except urllib.error.HTTPError as e:
-                if e.code == 404:
+                c = self._conn(u.scheme, u.netloc, fresh)
+                fresh = False
+                c.request(method, path, body=body, headers=h)
+                r = c.getresponse()
+                if r.status == 404:
+                    r.read()
                     return 404, b""
-                if e.code == 401 and i == 0:
-                    self._token_exp = 0.0; self._token_asked = 0.0
-                    h["Authorization"] = f"Bearer {self.token()}"
-                    continue
-                if e.code in (429, 500, 502, 503, 504) and i < tries - 1:
-                    time.sleep(delay); delay *= 2
-                    continue
+                if r.status >= 400:
+                    err = r.read()[:300]
+                    if r.status == 401 and i == 0:
+                        self._token_exp = 0.0; self._token_asked = 0.0
+                        h["Authorization"] = f"Bearer {self.token()}"
+                        continue
+                    if r.status in (429, 500, 502, 503, 504) and i < tries - 1:
+                        time.sleep(delay); delay *= 2
+                        continue
+                    raise urllib.error.HTTPError(url, r.status, err.decode("utf-8", "replace"), r.headers, None)
+                out = sink(r) if sink else r.read()
+                if sink:
+                    r.read()                              # whatever the sink left: the connection is reused next
+                return r.status, out
+            except urllib.error.HTTPError:
                 raise
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+            except (OSError, http.client.HTTPException):
+                fresh = True                              # this connection is gone: a new one next try
                 if i < tries - 1:
                     time.sleep(delay); delay *= 2
                     continue

@@ -363,7 +363,7 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
 @media (pointer: coarse) {
   #stream .md-code .md-code-wrap { overflow-x: hidden; }
   #stream .md-code .md-code-wrap > pre.md-code-gutter { position: static; }
-  #stream .md-code .md-code-wrap > pre.md-code-body { overflow-x: auto; min-width: 0; -webkit-overflow-scrolling: touch; }
+  #stream .md-code .md-code-wrap > pre.md-code-body { overflow-x: auto; overflow-y: hidden; min-width: 0; -webkit-overflow-scrolling: touch; }
 }
 /* Phones: an open menu is always above the side drawer (z 60) and a full-screen pane (z 70). The session filter
    (#sess-view-menu, z 40) opened behind the drawer it belongs to and couldn't be tapped. */
