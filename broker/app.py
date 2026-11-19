@@ -675,10 +675,25 @@ async def api_machine_wake(request):
     return web.json_response({"ok": True})
 
 
+# The cloud machines reach this broker from one address (the cluster's Cloud NAT, kryex-web-egress; set by
+# scripts/release.py). A machine's own SANDBOX_TOKEN is accepted only from there: a token that left a machine is no
+# use from anywhere else. Production with no list set refuses (never open by mistake); dev (no NAT) allows.
+MACHINE_EGRESS_IPS = {x.strip() for x in os.environ.get("MACHINE_EGRESS_IPS", "").split(",") if x.strip()}
+
+
+def from_machines(request) -> bool:
+    if not MACHINE_EGRESS_IPS:
+        return not PROD
+    return client_ip(request) in MACHINE_EGRESS_IPS
+
+
 async def api_machine_store_token(request):
     """A cloud machine asking for the key to its own folder in Cloud Storage (sandbox/kxstore.py, broker/store.py).
     Machines only: its own SANDBOX_TOKEN for the machine it names, never a browser (an Origin is refused)."""
     if request.headers.get("Origin"):
+        return json_error(403, "Forbidden.")
+    if not from_machines(request):
+        log.warning("store-token refused: not from the machines' address (%s)", client_ip(request)[:45])
         return json_error(403, "Forbidden.")
     machine = request.headers.get("X-Kryex-Machine", "")[:40]
     auth = request.headers.get("Authorization", "")

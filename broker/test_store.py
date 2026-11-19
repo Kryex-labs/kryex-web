@@ -9,6 +9,7 @@
   ST3 an older machine whose disk has not been copied yet keeps its disk (and saves to storage); once copied
       (kryex/migrated), its next start uses storage; storage off -> today's disk, unchanged
   ST4 the migration mark is set only when the machine reports a complete copy, and never removes anything
+  ST6 store-token only from the machines' own address (MACHINE_EGRESS_IPS); production with none set refuses
 """
 import asyncio, base64, json, os, sys
 os.environ.setdefault("BROKER_MODE", "dev")
@@ -92,6 +93,16 @@ async def main():
             r = await c.post("/api/machine/store-token", headers={"Authorization": "Bearer tok-a", "X-Kryex-Machine": OTHER})
             codes.append(r.status)
         check("ST1c flooding one machine's key -> 429", 429 in codes, codes[-5:])
+        # ST6: only from the machines' own address (the cluster's NAT); prod with no list set refuses
+        A.MACHINE_EGRESS_IPS = {"136.85.44.205"}
+        r6 = await c.post("/api/machine/store-token", headers={"Authorization": "Bearer tok-a", "X-Kryex-Machine": NAME})
+        A.MACHINE_EGRESS_IPS = {"127.0.0.1"}
+        r7 = await c.post("/api/machine/store-token", headers={"Authorization": "Bearer tok-a", "X-Kryex-Machine": NAME})
+        A.MACHINE_EGRESS_IPS = set(); prod = A.PROD; A.PROD = True
+        r8 = await c.post("/api/machine/store-token", headers={"Authorization": "Bearer tok-a", "X-Kryex-Machine": NAME})
+        A.PROD = prod
+        check("ST6 a valid token from outside the machines' address -> 403; from it -> key; prod with no list -> 403",
+              r6.status == 403 and r7.status == 200 and r8.status == 403, (r6.status, r7.status, r8.status))
     finally:
         await c.close()
 
