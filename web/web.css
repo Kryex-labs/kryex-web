@@ -357,6 +357,11 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
 @media (max-width: 760px) {
   body:has(#app .pane:not([style*="display: none"]):not([style*="display:none"])) .kxw-fs-exit { display: none; }
 }
+/* Every screen: a code block's numbers and code each take their FULL height, and the box scrolls them up and down
+   together. Stretched to the box's height (the shared layout), the numbers' background ended at the box's height: below
+   it the sideways-scrolled code showed through the numbers on a desktop, and on a phone the code was cut off (lines
+   with numbers but no code, 2026-11-20). */
+#stream .md-code .md-code-wrap { align-items: flex-start; }
 /* Touch screens: a code block's code scrolls sideways on its own and the line numbers simply sit beside it. The
    shared layout pins the numbers (position: sticky) inside a box that scrolls both ways, and phone Chrome redrew
    lines revealed later without the sideways offset: code over the numbers ("the line number and the code merge"). */
