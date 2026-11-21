@@ -6,6 +6,9 @@ metadata:
   labels:
     pod-security.kubernetes.io/enforce: restricted      # non-root, no privilege escalation, caps dropped, seccomp
     pod-security.kubernetes.io/enforce-version: latest
+    # Every machine runs on the kryex-machines class (deploy/k8s/compute-class.yaml): local-SSD scratch space,
+    # small SSD boot disk -- the default nodes ran out of the region's SSD quota at 7 machines per node (2026-11-22).
+    cloud.google.com/default-compute-class: kryex-machines
 ---
 # Hard ceiling on what this namespace can ever run, whatever the broker does: bounds cost and blast radius.
 apiVersion: v1

@@ -9,6 +9,7 @@ metadata:
   name: warm-pool
   labels:
     pod-security.kubernetes.io/enforce: restricted
+    cloud.google.com/default-compute-class: kryex-machines   # warm room on the same nodes machines use
 ---
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass

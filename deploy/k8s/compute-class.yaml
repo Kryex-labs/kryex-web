@@ -1,0 +1,20 @@
+# Apply BEFORE machines.yaml / warm-pool.yaml (their namespaces default to this class): kubectl apply -f deploy/k8s/compute-class.yaml
+apiVersion: cloud.google.com/v1
+kind: ComputeClass
+metadata:
+  name: kryex-machines
+spec:
+  # Kryex web machines (2026-11-22). The region's SSD quota (250 GB, increase refused 11-17 and 11-22) was full: each
+  # default Autopilot node takes a 100 GB SSD boot disk but offers only ~47 GB for pods, i.e. 7 machines (6 Gi each).
+  # Here: a small 30 GB boot disk + one 375 GB local SSD (own quota, not SSD_TOTAL_GB) for the machines' scratch space.
+  # Files live in Cloud Storage (kxstore), so nothing is lost if a node goes away. Bounded by CPUS 32 / INSTANCES 8.
+  priorities:
+  - machineType: n2-highmem-8
+    storage: {bootDiskSize: 30, localSSDCount: 1}
+  - machineType: n2-standard-8
+    storage: {bootDiskSize: 30, localSSDCount: 1}
+  - machineType: n2d-highmem-8
+    storage: {bootDiskSize: 30, localSSDCount: 1}
+  nodePoolAutoCreation:
+    enabled: true
+  whenUnsatisfiable: DoNotScaleUp
