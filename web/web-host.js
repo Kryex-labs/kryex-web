@@ -39,6 +39,9 @@
   let ws = null;
   let backoff = 800;
   let ready = false;
+  // Chat runs on Kryex Cloud's chat service, never on a machine: in Chat the machine is started only when something
+  // that only a machine can do is used (see "Chat without a machine" below). Code always has one.
+  let machineWanted = MODE === 'code';
   const outbox = [];
 
   // Like Electron (which sends backend-ready only after did-finish-load): nothing from the machine reaches the app
@@ -50,7 +53,7 @@
     window.addEventListener('load', () => setTimeout(() => {
       pageLoaded = true;
       held.splice(0).forEach(deliver);
-      setTimeout(openFromSnapshot, SNAP_AFTER_MS);
+      if (!machineWanted) chatOpened(); else setTimeout(openFromSnapshot, SNAP_AFTER_MS);
     }, 20), { once: true });
   }
 
@@ -146,7 +149,7 @@
   }
   // Once after the machine was replaced by a newer image (broker/gke.py): say what that meant.
   window.addEventListener('kryex:backend-ready', () => {
-    if (fromSnapshot) return;
+    if (fromSnapshot || !machineWanted) return;     // asking would start a machine Chat doesn't need
     fetch('/api/machine', { credentials: 'same-origin' }).then((r) => r.json()).then((j) => {
       const at = Number(j && j.updated_at) || 0;
       let seen = 0;
@@ -196,7 +199,7 @@
   }
 
   function openFromSnapshot() {
-    if (ready || fromSnapshot || !Object.keys(snap).length) return;
+    if (ready || fromSnapshot || !machineWanted || !Object.keys(snap).length) return;
     fromSnapshot = true;
     banner(SETUP_TEXT);
     deliver(JSON.stringify({ type: 'host_event', event: 'backend-ready' }));   // the app opens; calls below answered from the copy
@@ -265,6 +268,81 @@
     };
   }
 
+  /* ── Chat without a machine ──────────────────────────────────────────────
+     A Chat session's requests (its list, messages, replies, Stop, Send now, artifacts, files) go to Kryex Cloud's chat
+     service: the app's own chat-cloud.js routes them to window.__kryexChatCloudHost below, which goes through this
+     site's broker (broker/chat.py signs them for the signed-in person). So in Chat the page never starts a machine:
+       * no machine connection at load; the app opens at once (backend-ready from here);
+       * the startup requests about the account and models are answered from the cloud (/api/chat/bootstrap), and the
+         ones about what only a machine has (its terminals, processes, files on disk, plugins...) get the empty answer
+         a machine with nothing would give;
+       * anything else -- Code, or a page that needs the machine -- starts it on demand, exactly as before.
+     Earlier chats on the person's machine are brought over once (/api/chat/import-earlier) and appear in the list. */
+  const BOOT = new Set(['/account/state', '/models/list', '/models/version', '/app/edition', '/secrets/status',
+    '/gateway/policy', '/code/thinking/get']);
+  const QUIET = new Set(['/health', '/code/sandbox/status', '/code/processes/list', '/kxweb/term/list', '/code/home/summary',
+    '/code/home/git', '/code/usage/dashboard', '/code/memory/state', '/code/resume_notifications', '/code/held_calls',
+    '/code/family/statuses', '/code/share/inbox', '/code/import/scan', '/plugins/marketplaces', '/plugins/installed',
+    '/account/covered', '/account/signed-out-notice', '/account/usage-decisions', '/account/reports-unread',
+    '/account/rating-config']);
+  const noMachine = () => MODE === 'chat' && !machineWanted;
+  let boot = null;
+  const bootAnswers = () => (boot = boot || fetch('/api/chat/bootstrap', { credentials: 'same-origin' })
+    .then(async (r) => {
+      if (r.status === 401) { reauth(); return {}; }
+      return r.ok ? r.json() : {};
+    }).catch(() => ({})));
+  function ensureMachine(why) {
+    if (machineWanted) return;
+    machineWanted = true;
+    stats.machineFor = String(why || '').slice(0, 80);
+    connect();
+  }
+  function chatOpened() {
+    bootAnswers();                                                    // the startup answers, fetched once
+    deliver(JSON.stringify({ type: 'host_event', event: 'backend-ready' }));
+    setTimeout(importEarlier, 1500);
+  }
+  function importEarlier() {
+    fetch('/api/chat/import-earlier', { method: 'POST', credentials: 'same-origin' }).then((r) => r.json()).then((j) => {
+      if (j && j.imported > 0) window.__kryexReloadSessions?.();
+      else if (j && j.pending) setTimeout(importEarlier, 20000);
+    }).catch(() => {});
+  }
+  async function chatFetch(p, body, accept) {
+    return fetch(`/api/chat/${p}`, { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(accept ? { Accept: accept } : {}) }, body: JSON.stringify(body || {}) });
+  }
+  window.__kryexChatCloudHost = {
+    active: () => MODE === 'chat',
+    listFromCloud: () => true,
+    noWorkspacePath: () => NO_WORKSPACE,
+    call: async (p, body) => {
+      const r = await chatFetch(p, body);
+      let j = {};
+      try { j = await r.json(); } catch { j = {}; }
+      if (r.status === 401) reauth();
+      return { status: r.status, body: j };
+    },
+    stream: async (p, body, onChunk) => {
+      const r = await chatFetch(p, body, 'text/event-stream');
+      if (!r.ok || !r.body) {
+        let j = {};
+        try { j = await r.json(); } catch { j = {}; }
+        if (r.status === 401) reauth();
+        return { status: r.status, body: { error: (typeof j.detail === 'string' && j.detail) || j.error || `Request failed (${r.status})`, ...j } };
+      }
+      const rd = r.body.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        onChunk(dec.decode(value, { stream: true }));
+      }
+      return { status: 200 };
+    },
+  };
+
   function send(json) {
     let msg;
     try { msg = JSON.parse(json); } catch { return; }
@@ -288,6 +366,15 @@
           // Not "ok": no Kryex Cloud section here (sessions.js cloudOn), no hint either.
           if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: false, code: 'web', sessions: [] } }));
           return;
+        }
+        if (noMachine()) {
+          if (BOOT.has(msg.path) || QUIET.has(msg.path)) {
+            const id = msg.id;
+            (BOOT.has(msg.path) ? bootAnswers().then((b) => (b && b[msg.path]) || {}) : Promise.resolve({}))
+              .then((body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status: 200, body })); });
+            return;
+          }
+          ensureMachine(msg.path);           // something only a machine can answer: start it, as before
         }
         if (MODE_FILTERED.has(msg.path) && msg.id) modeAsked.set(msg.id, msg.path);
         if (SNAP_PATHS.has(msg.path) && msg.id) {
@@ -564,6 +651,18 @@
       throw err;
     }
   }
+  const CHAT_FILE_MAX = 10 * 1024 * 1024;
+  async function uploadToChat(f) {
+    const cid = window.__kryexActiveConv?.()?.convId;
+    if (!cid) throw new Error('open a chat first');
+    if (f.size > CHAT_FILE_MAX) throw new Error('over 10 MB');
+    const r = await fetch(`/api/chat/files/${encodeURIComponent(cid)}`, { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: f.name, mime: f.type || '', data: toB64(await f.arrayBuffer()) }) });
+    let j = {};
+    try { j = await r.json(); } catch { j = {}; }
+    if (!r.ok) throw new Error((typeof j.detail === 'string' && j.detail) || j.error || 'upload failed');
+    return j.path;
+  }
   const dataUrlOf = (f) => new Promise((res) => {
     const r = new FileReader();
     r.onload = () => res(String(r.result || '')); r.onerror = () => res(''); r.readAsDataURL(f);
@@ -580,7 +679,7 @@
       }
       banner(`Uploading ${f.name}…`);
       try {
-        items.push({ kind: 'file', name: f.name, path: await uploadOne(f), size: f.size, mime: f.type });
+        items.push({ kind: 'file', name: f.name, path: await (noMachine() ? uploadToChat(f) : uploadOne(f)), size: f.size, mime: f.type });
       } catch (e) {
         items.push({ kind: 'file', name: f.name, error: e.message || 'upload failed' });
       }
@@ -1113,7 +1212,7 @@
     if (!fromHistory && location.pathname !== `/${to}`) history.pushState({ kxMode: to }, '', `/${to}`);
     document.title = 'Kryex Code';
     window.dispatchEvent(new CustomEvent('kxw:mode', { detail: { mode: to } }));
-    if (to === 'code') initCode(); else window.__kxwCodeHidden?.();
+    if (to === 'code') { ensureMachine('code'); initCode(); } else window.__kxwCodeHidden?.();
   });
   window.addEventListener('popstate', async () => {
     fromHistory = true;
@@ -1422,7 +1521,9 @@
     }
   }, true);
 
-  // Connect at once, so the machine wakes and the link is up while the app's scripts load. Nothing it sends reaches the
-  // app before the page has loaded (`held` above), so modules that subscribe late still get "backend-ready".
-  connect();
+  // Code: connect at once, so the machine wakes and the link is up while the app's scripts load. Nothing it sends reaches
+  // the app before the page has loaded (`held` above), so modules that subscribe late still get "backend-ready".
+  // Chat: no machine (chatOpened, once the page has loaded).
+  if (machineWanted) connect();
+  else if (pageLoaded) chatOpened();
 })();

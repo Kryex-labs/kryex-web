@@ -92,6 +92,10 @@ else:
         state_file=ROOT / "build" / "dev-machines.json",
         env={k: v for k, v in {"KRYEX_CLOUD_URL": KRYEX_CLOUD_URL}.items() if v})
 
+import chat as chat_web  # noqa: E402  -- Chat without a machine (the /api/chat/* routes)
+import store as user_store  # noqa: E402
+from machines import machine_name  # noqa: E402
+
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 def json_error(status: int, message: str, **extra) -> web.Response:
@@ -464,7 +468,9 @@ async def app_page(request):
     u = current_user(request)
     if not u:
         raise web.HTTPFound(f"/signin?next={request.path}")
-    prewarm(u["uid"], "code" if request.path.startswith("/code") else "chat")
+    # Chat runs on Kryex Cloud's chat service (broker/chat.py): opening it never starts a machine. Code needs one.
+    if request.path.startswith("/code"):
+        prewarm(u["uid"], "code")
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     # An opaque per-account tag (not the id or email) so web-host.js keeps its instant-start copy per account.
     tag = hmac.new(signer.key, f"kx-account:{u['uid']}".encode(), hashlib.sha256).hexdigest()[:16]
@@ -845,7 +851,14 @@ async def api_auth_collect(request):
     # Instant: signed in now; the machine is started and signed in right after (start_setup), and the app's own
     # connection finishes that if it gets there first or lands on another broker instance (finish_setup).
     uid, email = str(user["id"]), str(user.get("email") or "")
-    start_setup(uid, sb, presence_ip(request), "code" if str((body or {}).get("mode")) == "code" else "chat")
+    if str((body or {}).get("mode")) == "code":
+        start_setup(uid, sb, presence_ip(request), "code")
+    else:
+        # Chat: no machine (broker/chat.py). The browser's network is still judged now, like a machine sign-in.
+        try:
+            await report_presence(uid, await machines.device_id(uid), presence_ip(request), force=True)
+        except Exception as e:
+            log.warning("presence at sign-in for %s failed: %s", uid[:8], e)
     resp = web.json_response({"ok": True, "email": email, "setup": True})
     set_session_cookie(resp, new_session(uid, email))
     resp.set_cookie(setup_cookie.SETUP_COOKIE, setup_cookie.seal(signer_secret(), uid, sb),
@@ -1025,6 +1038,11 @@ def build_app() -> web.Application:
     app.router.add_post("/api/desktop/computers", api_desktop_computers)
     app.router.add_get("/api/github/repos", api_github_repos)
     app.router.add_get("/api/github/grants", api_github_grants)
+    chat_web.register(app, chat_web.Helpers(
+        current_user=current_user, same_origin=same_origin, limited=limited, json_error=json_error, machines=machines,
+        broker_headers=broker_headers, report_presence=report_presence, presence_ip=presence_ip,
+        cloud_url=lambda: KRYEX_CLOUD_URL, cloud_signed=cloud_signed, store=user_store, store_source=lambda: user_store._source,
+        machine_name=machine_name))
     app.router.add_post("/api/github/grants", api_github_grants)
     if not PROD and os.environ.get("DEV_USER"):
         app.router.add_post("/api/dev-signin", api_dev_signin)
