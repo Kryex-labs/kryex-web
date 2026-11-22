@@ -309,8 +309,8 @@
       else if (j && j.pending) setTimeout(importEarlier, 20000);
     }).catch(() => {});
   }
-  async function chatFetch(p, body, accept) {
-    return fetch(`/api/chat/${p}`, { method: 'POST', credentials: 'same-origin',
+  async function chatFetch(p, body, accept) {        // p: the app's own request path, e.g. "code/sessions/list"
+    return fetch(`/api/chat/rpc/${p}`, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', ...(accept ? { Accept: accept } : {}) }, body: JSON.stringify(body || {}) });
   }
   window.__kryexChatCloudHost = {
