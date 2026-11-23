@@ -384,6 +384,8 @@
       return r;
     },
     personalKeysAllowed: async () => !!(((await bootAnswers())['/models/list'] || {}).local_models_enabled),
+    // The cloud says whether this person gets the once-only note (staff first, then everyone: KRYEX_OPENROUTER_NOTE).
+    openrouterNote: async () => !!(((await bootAnswers())['/models/list'] || {}).openrouter_note),
     noWorkspacePath: () => NO_WORKSPACE,
     call: async (p, body) => {
       const r = await chatFetch(p, body);
