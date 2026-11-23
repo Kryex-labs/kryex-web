@@ -520,7 +520,11 @@
           if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: { ok: false, code: 'web', sessions: [] } }));
           return;
         }
-        if (noMachine()) {
+        // Chat: what belongs to the ACCOUNT (the model list with the person's saved keys, their model pick, adding /
+        // checking / removing keys, the account answers) comes from the cloud whether or not a machine is running. A
+        // machine started by something else in the page (a Settings section) answered /models/list from its own
+        // models.json -- no saved keys -- and the person's models vanished seconds after connecting OpenRouter.
+        if (MODE === 'chat') {
           const id = msg.id;
           const reply = (status, body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status, body })); };
           const here = answerHere(msg.path, msg.body);
@@ -535,14 +539,19 @@
               () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
             return;
           }
-          if (BOOT.has(msg.path) || QUIET.has(msg.path)) {
-            (BOOT.has(msg.path) ? bootAnswers().then((b) => withPrefs(msg.path, (b && b[msg.path]) || {})) : Promise.resolve({}))
-              .then((body) => reply(200, body));
+          if (BOOT.has(msg.path)) {
+            bootAnswers().then((b) => withPrefs(msg.path, (b && b[msg.path]) || {})).then((body) => reply(200, body));
             return;
           }
           if (CHAT_ACCOUNT.has(msg.path)) {
             window.__kryexChatCloudHost.call(msg.path.replace(/^\//, ''), msg.body || {})
               .then((r) => reply(r.status, r.body), () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
+            return;
+          }
+        }
+        if (noMachine()) {
+          if (QUIET.has(msg.path)) {
+            if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: {} }));
             return;
           }
           ensureMachine(msg.path);           // something only a machine can answer: start it, as before
