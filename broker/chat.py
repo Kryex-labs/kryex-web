@@ -11,6 +11,7 @@ KRYEX_CLOUD_URL/v1/chat/*, streaming a reply as it comes. No machine is started 
     /api/chat/bootstrap            the page's startup answers (account, models, edition, ...)
     /api/chat/files/<chat id>      attach a file;  /api/chat/raw/<chat id>?path=  download one
     /api/chat/models, /api/chat/keys[...]   the person's own API keys saved to the account
+    /api/chat/keys/openrouter      Connect OpenRouter: the one-time code + verifier (the key is made and kept by the cloud)
     POST /api/chat/import-earlier  the person's earlier chats on their cloud machine come over (once each), read from
                                    the machine's own storage folder -- which only this broker can open
 
@@ -33,7 +34,7 @@ log = logging.getLogger("broker.chat")
 
 PATHS = re.compile(r"^(rpc/code/[a-z_]+(/[a-z_-]+)?|"
                    r"rpc/account/(rating-config|rating|rating-comment|request-access|limits|feedback)|"
-                   r"bootstrap|models|keys|keys/models|keys/[0-9a-f-]{36}|"
+                   r"bootstrap|models|keys|keys/models|keys/openrouter|keys/[0-9a-f-]{36}|"
                    r"files/[A-Za-z0-9_-]{1,64}|raw/[A-Za-z0-9_-]{1,64})$")
 TURN_MAX = 40 * 1024 * 1024       # a message with pasted images (each up to 8 MB, base64)
 UPLOAD_MAX = 15 * 1024 * 1024     # a 10 MB file as base64 JSON

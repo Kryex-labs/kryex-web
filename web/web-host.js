@@ -343,6 +343,29 @@
       else if (j && j.pending) setTimeout(importEarlier, 20000);
     }).catch(() => {});
   }
+  // The person's own keys saved to the account (/api/chat/keys -> the cloud). Removing one of their models in
+  // Settings > Models takes it off that key (the key goes when its last model does) -- in Chat that's the account,
+  // never a machine. The startup answers are read again so the model list shows the change.
+  async function keysFetch(path, method, body) {
+    const r = await fetch(`/api/chat/${path}`, { method: method || 'GET', credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    let j = {};
+    try { j = await r.json(); } catch { j = {}; }
+    if (r.status === 401) reauth();
+    return { status: r.status, body: j };
+  }
+  const freshBoot = () => { boot = null; return bootAnswers(); };
+  async function removeOwnModel(id) {
+    const m = /^own:([0-9a-f-]{36}):(.+)$/.exec(String(id || ''));
+    if (!m) return { status: 400, body: { ok: false, error: 'Not a saved-key model.' } };
+    const list = await keysFetch('keys');
+    const key = ((list.body && list.body.keys) || []).find((k) => k.id === m[1]);
+    if (!key) { await freshBoot(); return { status: 200, body: { ok: true } }; }
+    const left = (key.models || []).filter((x) => x !== m[2]);
+    const r = left.length ? await keysFetch(`keys/${m[1]}`, 'PATCH', { models: left }) : await keysFetch(`keys/${m[1]}`, 'DELETE');
+    await freshBoot();
+    return r.status === 200 ? { status: 200, body: { ok: true } } : r;
+  }
   async function chatFetch(p, body, accept) {        // p: the app's own request path, e.g. "code/sessions/list"
     return fetch(`/api/chat/rpc/${p}`, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', ...(accept ? { Accept: accept } : {}) }, body: JSON.stringify(body || {}) });
@@ -350,6 +373,14 @@
   window.__kryexChatCloudHost = {
     active: () => MODE === 'chat',
     listFromCloud: () => true,
+    // Connect OpenRouter (openrouter-connect.js): the one-time code + verifier go to the cloud, which makes and keeps
+    // the key; the model list is read again so the new models are there.
+    openrouterConnect: async (code, verifier) => {
+      const r = await keysFetch('keys/openrouter', 'POST', { code, code_verifier: verifier });
+      if (r.status === 200) await freshBoot();
+      return r;
+    },
+    personalKeysAllowed: async () => !!(((await bootAnswers())['/models/list'] || {}).local_models_enabled),
     noWorkspacePath: () => NO_WORKSPACE,
     call: async (p, body) => {
       const r = await chatFetch(p, body);
@@ -406,6 +437,11 @@
           const reply = (status, body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status, body })); };
           const here = answerHere(msg.path, msg.body);
           if (here) { reply(200, here); return; }
+          if (msg.path === '/models/delete' && /^own:/.test(String((msg.body || {}).id || ''))) {
+            removeOwnModel(msg.body.id).then((r) => reply(r.status, r.body),
+              () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
+            return;
+          }
           if (BOOT.has(msg.path) || QUIET.has(msg.path)) {
             (BOOT.has(msg.path) ? bootAnswers().then((b) => withPrefs(msg.path, (b && b[msg.path]) || {})) : Promise.resolve({}))
               .then((body) => reply(200, body));
