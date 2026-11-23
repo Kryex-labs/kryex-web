@@ -369,6 +369,89 @@
     await freshBoot();
     return r.status === 200 ? { status: 200, body: { ok: true } } : r;
   }
+  // Settings > Models' Add model form in Chat: the key goes to the person's Kryex account (the cloud seals it), for the
+  // providers Kryex Chat can call; never to a machine. Several models picked from one key's list share one saved key
+  // (remembered for this page only, by provider + key, so the key itself is never stored here). Other kinds (local
+  // models, custom endpoints, Azure, Bedrock, Vertex) say plainly that they work in the desktop app.
+  const CHAT_KEY_PROVIDERS = {
+    anthropic: 'https://api.anthropic.com/v1/messages', openai: 'https://api.openai.com/v1', openrouter: 'https://openrouter.ai/api/v1',
+    gemini: 'https://generativelanguage.googleapis.com', mistral: 'https://api.mistral.ai/v1', deepseek: 'https://api.deepseek.com',
+    groq: 'https://api.groq.com/openai/v1', together: 'https://api.together.ai/v1', fireworks: 'https://api.fireworks.ai/inference/v1',
+    cohere: 'https://api.cohere.ai/compatibility/v1', xai: 'https://api.x.ai/v1', perplexity: 'https://api.perplexity.ai',
+    cerebras: 'https://api.cerebras.ai/v1', deepinfra: 'https://api.deepinfra.com/v1/openai', nvidia: 'https://integrate.api.nvidia.com/v1',
+  };
+  const NOT_IN_CHAT = 'On the web, Chat can use keys for Anthropic, OpenAI, OpenRouter, Google Gemini, Mistral, DeepSeek, Groq, '
+    + 'Together AI, Fireworks AI, Cohere, xAI, Perplexity, Cerebras, DeepInfra and NVIDIA at their own addresses. '
+    + 'This one works in the Kryex desktop app.';
+  const savedThisPage = new Map();                    // provider + key fingerprint -> saved key id (this page only)
+  async function keyPrint(provider, key) {
+    const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${provider}\n${key}`));
+    return btoa(String.fromCharCode(...new Uint8Array(d))).slice(0, 22);
+  }
+  const officialBase = (provider, base) => {
+    const b = String(base || '').trim().replace(/\/+$/, '');
+    return !b || b === CHAT_KEY_PROVIDERS[provider].replace(/\/+$/, '');
+  };
+  async function chatModelsCall(path, body) {
+    const b = body && typeof body === 'object' ? body : {};
+    if (path === '/models/test') {
+      const m = b.model || {};
+      const saved = /^own:([0-9a-f-]{36}):/.exec(String(b.id || m.id || ''));
+      const provider = String(m.provider || '').toLowerCase();
+      const key = String(m.api_key || '');
+      let r;
+      if (saved && (!key || key === '__MASKED__')) r = await keysFetch('keys/test', 'POST', { key_id: saved[1] });   // saved: checked in the cloud
+      else {
+        if (!CHAT_KEY_PROVIDERS[provider] || !officialBase(provider, m.base_url)) return { ok: false, error: NOT_IN_CHAT };
+        if (!key || key === '__MASKED__') return { ok: false, error: 'Paste the API key to check it.' };
+        r = await keysFetch('keys/test', 'POST', { provider, key });
+      }
+      return (r.body && typeof r.body.ok === 'boolean') ? r.body : { ok: false, error: 'Couldn’t check the key right now.' };
+    }
+    if (path === '/models/discover') {
+      const m = b;
+      const provider = String(m.provider || '').toLowerCase();
+      if (!CHAT_KEY_PROVIDERS[provider] || !officialBase(provider, m.base_url)) return { ok: false, error: NOT_IN_CHAT };
+      const key = String(m.api_key || '');
+      if (!key || key === '__MASKED__') return { ok: false, error: 'Paste the API key to check it.' };
+      const r = await keysFetch('keys/models', 'POST', { provider, key });
+      const ids = (r.body && r.body.models) || [];
+      return r.status === 200 ? { ok: true, models: ids.map((id) => ({ id, label: id })) }
+        : { ok: false, error: (r.body && (r.body.detail || r.body.error)) || 'Couldn’t list the models.' };
+    }
+    // /models/save
+    const m = b.model || {};
+    if (String(m.id || '').startsWith('own:')) return { ok: false, error: 'To change a saved key’s models, remove the model and add it again.' };
+    const provider = String(m.provider || '').toLowerCase();
+    if (!CHAT_KEY_PROVIDERS[provider] || !officialBase(provider, m.base_url)) return { ok: false, error: NOT_IN_CHAT };
+    const modelId = String(m.model_id || '').trim();
+    if (!modelId) return { ok: false, error: 'Add the model’s name.' };
+    const cloneFrom = /^own:([0-9a-f-]{36}):/.exec(String(b.clone_from || ''));
+    const key = String(m.api_key || '');
+    let kid = cloneFrom ? cloneFrom[1] : '';
+    if (!kid) {
+      if (!key || key === '__MASKED__') return { ok: false, error: 'Paste the API key.' };
+      kid = savedThisPage.get(await keyPrint(provider, key)) || '';
+    }
+    let r;
+    if (kid) {                                         // one more model on a key already saved
+      const list = await keysFetch('keys');
+      const k = ((list.body && list.body.keys) || []).find((x) => x.id === kid);
+      if (!k) return { ok: false, error: 'That saved key isn’t there any more. Add it again.' };
+      const models = [...new Set([...(k.models || []), modelId])];
+      r = await keysFetch(`keys/${kid}`, 'PATCH', { models });
+    } else {
+      r = await keysFetch('keys', 'POST', { provider, key, models: [modelId], label: String(m.label || '').slice(0, 80) });
+      if (r.status === 200 && r.body && r.body.id) savedThisPage.set(await keyPrint(provider, key), r.body.id);
+      kid = (r.body && r.body.id) || '';
+    }
+    await freshBoot();
+    if (r.status !== 200) {
+      const d = r.body && r.body.detail;
+      return { ok: false, error: (d && typeof d === 'object' && d.message) || (typeof d === 'string' && d) || 'Couldn’t save the key.' };
+    }
+    return { ok: true, id: `own:${kid}:${modelId}` };
+  }
   async function chatFetch(p, body, accept) {        // p: the app's own request path, e.g. "code/sessions/list"
     return fetch(`/api/chat/rpc/${p}`, { method: 'POST', credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', ...(accept ? { Accept: accept } : {}) }, body: JSON.stringify(body || {}) });
@@ -442,6 +525,11 @@
           const reply = (status, body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status, body })); };
           const here = answerHere(msg.path, msg.body);
           if (here) { reply(200, here); return; }
+          if (msg.path === '/models/save' || msg.path === '/models/discover' || msg.path === '/models/test') {
+            chatModelsCall(msg.path, msg.body).then((body) => reply(200, body),
+              () => reply(200, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
+            return;
+          }
           if (msg.path === '/models/delete' && /^own:/.test(String((msg.body || {}).id || ''))) {
             removeOwnModel(msg.body.id).then((r) => reply(r.status, r.body),
               () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));

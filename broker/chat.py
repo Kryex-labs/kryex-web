@@ -34,7 +34,7 @@ log = logging.getLogger("broker.chat")
 
 PATHS = re.compile(r"^(rpc/code/[a-z_]+(/[a-z_-]+)?|"
                    r"rpc/account/(rating-config|rating|rating-comment|request-access|limits|feedback)|"
-                   r"bootstrap|models|keys|keys/models|keys/openrouter|keys/[0-9a-f-]{36}|"
+                   r"bootstrap|models|keys|keys/models|keys/test|keys/openrouter|keys/[0-9a-f-]{36}|"
                    r"files/[A-Za-z0-9_-]{1,64}|raw/[A-Za-z0-9_-]{1,64})$")
 TURN_MAX = 40 * 1024 * 1024       # a message with pasted images (each up to 8 MB, base64)
 UPLOAD_MAX = 15 * 1024 * 1024     # a 10 MB file as base64 JSON
