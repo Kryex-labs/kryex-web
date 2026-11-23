@@ -33,7 +33,7 @@ UID = "11111111-2222-3333-4444-555555555555"
 STATE = "w_" + "a" * 30
 KEY = "k" * 40
 S = {"signed": False, "uid": "", "adopts": [], "adopt_reply": {"ok": True}, "ensure_delay": 0.0, "ensure_fail": False,
-     "relayed": 0}
+     "relayed": 0, "chat_signins": [], "chat_signin_reply": (200, {"ok": True})}
 
 
 class FakeMachines:
@@ -86,9 +86,16 @@ async def fake_cloud():
 
     async def user(request):
         return web.json_response({"id": UID, "email": "maya@example.com"})
+
+    async def chat_signin(request):
+        S["chat_signins"].append({"auth": request.headers.get("Authorization", ""),
+                                  "broker": request.headers.get("X-Kryex-Broker", "")})
+        st, j = S["chat_signin_reply"]
+        return web.json_response(j, status=st)
     app = web.Application()
     app.router.add_get("/auth/oauth/poll", poll)
     app.router.add_get("/auth/v1/user", user)
+    app.router.add_post("/v1/web/chat-signin", chat_signin)
     srv = TestServer(app)
     await srv.start_server()
     return srv
@@ -102,9 +109,10 @@ async def main():
     await c.start_server()
     origin = {"Origin": A.PUBLIC_ORIGIN}
 
-    async def collect():
+    async def collect(mode=None):
         t0 = time.monotonic()
-        r = await c.post("/api/auth/collect", json={"state": STATE, "poll_key": KEY}, headers=origin)
+        r = await c.post("/api/auth/collect", json={"state": STATE, "poll_key": KEY, **({"mode": mode} if mode else {})},
+                         headers=origin)
         return r, time.monotonic() - t0, await r.json()
 
     async def connect():
@@ -179,6 +187,42 @@ async def main():
         r2 = await c.post("/api/signout", headers=origin)
         raw = r2.headers.getall("Set-Cookie", [])
         check("IS7 signing out clears the setup cookie too", r2.status == 200 and any(h.startswith(SC.SETUP_COOKIE + "=") for h in raw), raw)
+    finally:
+        await c.close()
+        await cloud.close()
+
+    print("[IS9] Chat sign-in (no machine): Kryex Cloud's own sign-in runs")
+    cloud = await fake_cloud()
+    A.KRYEX_CLOUD_URL = str(cloud.make_url("")).rstrip("/")
+    A.SUPABASE_URL = A.KRYEX_CLOUD_URL
+    c = TestClient(TestServer(A.build_app()))
+    await c.start_server()
+    origin = {"Origin": A.PUBLIC_ORIGIN}
+    try:
+        S.update(chat_signins=[], chat_signin_reply=(200, {"ok": True}), adopts=[])
+        r = await c.post("/api/auth/collect", json={"state": STATE, "poll_key": KEY, "mode": "chat"}, headers=origin)
+        j = await r.json()
+        call = (S["chat_signins"] or [{}])[0]
+        parts = call.get("broker", "").split(":")
+        check("IS9 Chat: signed in after Kryex Cloud's sign-in ran with the person's own login and the broker's "
+              "signature for them and their device; no machine started",
+              r.status == 200 and j.get("ok") and len(S["chat_signins"]) == 1 and call.get("auth") == "Bearer sb-access"
+              and parts[:2] == [UID, "mdev"] and len(parts) == 4 and S["adopts"] == [] and r.cookies.get(A.SESSION_COOKIE) is not None,
+              (r.status, j, S["chat_signins"]))
+        S.update(chat_signins=[], chat_signin_reply=(403, {"detail": "This account has been blocked. Contact Kryex Labs."}))
+        r = await c.post("/api/auth/collect", json={"state": STATE, "poll_key": KEY, "mode": "chat"}, headers=origin)
+        j = await r.json()
+        check("IS9 refused by Kryex Cloud: no session, the cloud's own reason is shown",
+              r.status == 403 and "blocked" in str(j) and r.cookies.get(A.SESSION_COOKIE) is None, (r.status, j))
+        S.update(chat_signin_reply=(500, {"detail": "boom"}))
+        r = await c.post("/api/auth/collect", json={"state": STATE, "poll_key": KEY, "mode": "chat"}, headers=origin)
+        j = await r.json()
+        check("IS9 Kryex Cloud failing: 'try again in a moment' (503), no session, nothing internal shown",
+              r.status == 503 and "boom" not in str(j) and r.cookies.get(A.SESSION_COOKIE) is None, (r.status, j))
+        S.update(chat_signins=[], chat_signin_reply=(200, {"ok": True}))
+        r = await c.post("/api/auth/collect", json={"state": STATE, "poll_key": KEY, "mode": "code"}, headers=origin)
+        check("IS9 Code: the machine's own sign-in, as before (Kryex Cloud's Chat sign-in isn't called)",
+              r.status == 200 and S["chat_signins"] == [], S["chat_signins"])
     finally:
         await c.close()
         await cloud.close()

@@ -854,16 +854,45 @@ async def api_auth_collect(request):
     if str((body or {}).get("mode")) == "code":
         start_setup(uid, sb, presence_ip(request), "code")
     else:
-        # Chat: no machine (broker/chat.py). The browser's network is still judged now, like a machine sign-in.
-        try:
-            await report_presence(uid, await machines.device_id(uid), presence_ip(request), force=True)
-        except Exception as e:
-            log.warning("presence at sign-in for %s failed: %s", uid[:8], e)
+        # Chat: no machine (broker/chat.py). The sign-in a machine would have made runs now on Kryex Cloud instead
+        # (/v1/web/chat-signin): the account is created for a first-time person, and the same checks apply (the
+        # browser's network, the free plan, SSO, signed-out and revoked devices, audit, welcome email). A refusal is
+        # shown to the person like a machine's; without it Chat can't work, so the sign-in doesn't complete.
+        refused = await chat_signin(uid, sb["access_token"], presence_ip(request))
+        if refused is not None:
+            return refused
     resp = web.json_response({"ok": True, "email": email, "setup": True})
     set_session_cookie(resp, new_session(uid, email))
     resp.set_cookie(setup_cookie.SETUP_COOKIE, setup_cookie.seal(signer_secret(), uid, sb),
                     max_age=setup_cookie.SETUP_TTL_S, path="/", httponly=True, secure=PROD, samesite="Lax")
     return resp
+
+
+async def chat_signin(uid: str, access_token: str, browser_ip: str):
+    """Kryex Cloud's sign-in for a Chat session (no machine). None when it went through, else the response to send."""
+    try:
+        dev = await machines.device_id(uid)
+        await report_presence(uid, dev, browser_ip, force=True)
+        path = "/v1/web/chat-signin"
+        headers = {**broker_headers(uid, dev, "POST", path), "Authorization": f"Bearer {access_token}"}
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+            async with s.post(f"{KRYEX_CLOUD_URL}{path}", headers=headers) as r:
+                status = r.status
+                try:
+                    j = await r.json(content_type=None)
+                except Exception:
+                    j = {}
+    except Exception as e:
+        log.warning("chat sign-in for %s failed: %s", uid[:8], e)
+        return json_error(503, "Kryex couldn't finish signing you in. Please try again in a moment.")
+    if status == 200:
+        return None
+    detail = (j or {}).get("detail") if isinstance(j, dict) else None
+    detail = detail if isinstance(detail, str) else (detail or {}).get("message") if isinstance(detail, dict) else None
+    log.warning("chat sign-in for %s refused: %s %s", uid[:8], status, (detail or "")[:160])
+    if status in (401, 403, 429):
+        return json_error(status, detail or "This sign-in wasn't accepted.")
+    return json_error(503, "Kryex couldn't finish signing you in. Please try again in a moment.")
 
 
 async def api_dev_signin(request):
