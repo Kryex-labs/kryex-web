@@ -283,7 +283,10 @@
   const QUIET = new Set(['/health', '/code/sandbox/status', '/code/processes/list', '/kxweb/term/list', '/code/home/summary',
     '/code/home/git', '/code/usage/dashboard', '/code/memory/state', '/code/resume_notifications', '/code/held_calls',
     '/code/family/statuses', '/code/share/inbox', '/code/import/scan', '/plugins/marketplaces', '/plugins/installed',
-    '/account/covered', '/account/signed-out-notice', '/account/usage-decisions', '/account/reports-unread']);
+    '/account/covered', '/account/signed-out-notice', '/account/usage-decisions', '/account/reports-unread',
+    // data.js sends this on every window focus / network back / wake from sleep to renew the DESKTOP's licence; the
+    // web's sign-in is the site's own cookie. Unanswered here it started a machine each time a Chat tab got focus back.
+    '/account/wake']);
   // Account features a Chat page uses, answered by the cloud in the desktop backend's own shapes (no machine).
   const CHAT_ACCOUNT = new Set(['/account/rating-config', '/account/rating', '/account/rating-comment',
     '/account/request-access', '/account/limits', '/account/feedback']);
