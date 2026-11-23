@@ -33,7 +33,11 @@ from aiohttp import web
 log = logging.getLogger("broker.chat")
 
 PATHS = re.compile(r"^(rpc/code/[a-z_]+(/[a-z_-]+)?|"
-                   r"rpc/account/(rating-config|rating|rating-comment|request-access|limits|feedback)|"
+                   r"rpc/account/(rating-config|rating|rating-comment|request-access|limits|feedback|details|profile|avatar|"
+                   r"avatar-remove|refresh|reset-learned|requests|requests-withdraw|reports|reports-unread|reports-seen|"
+                   r"ratings|usage|covered)|"
+                   r"rpc/connectors/(list|version|connect|install|status|disconnect)|"
+                   r"rpc/personal-mcp/(list|add|update|refresh|remove)|"
                    r"bootstrap|models|keys|keys/models|keys/test|keys/openrouter|keys/[0-9a-f-]{36}|"
                    r"files/[A-Za-z0-9_-]{1,64}|raw/[A-Za-z0-9_-]{1,64})$")
 TURN_MAX = 40 * 1024 * 1024       # a message with pasted images (each up to 8 MB, base64)
@@ -77,7 +81,8 @@ async def proxy(request: web.Request, h: Helpers) -> web.StreamResponse:
         return r
     body = b""
     if request.method in ("POST", "PATCH", "PUT", "DELETE"):
-        limit = TURN_MAX if sub == "rpc/code/chat" else UPLOAD_MAX if sub.startswith("files/") else JSON_MAX
+        limit = (TURN_MAX if sub == "rpc/code/chat" else UPLOAD_MAX if (sub.startswith("files/") or sub == "rpc/account/avatar")
+                 else JSON_MAX)
         body = await _read_body(request, limit)
         if body is None:
             return h.json_error(413, "That's too big to send.")

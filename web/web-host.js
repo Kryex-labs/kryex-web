@@ -283,13 +283,34 @@
   const QUIET = new Set(['/health', '/code/sandbox/status', '/code/processes/list', '/kxweb/term/list', '/code/home/summary',
     '/code/home/git', '/code/usage/dashboard', '/code/memory/state', '/code/resume_notifications', '/code/held_calls',
     '/code/family/statuses', '/code/share/inbox', '/code/import/scan', '/plugins/marketplaces', '/plugins/installed',
-    '/account/covered', '/account/signed-out-notice', '/account/usage-decisions', '/account/reports-unread',
+    '/account/signed-out-notice', '/account/usage-decisions',
     // data.js sends this on every window focus / network back / wake from sleep to renew the DESKTOP's licence; the
     // web's sign-in is the site's own cookie. Unanswered here it started a machine each time a Chat tab got focus back.
     '/account/wake']);
   // Account features a Chat page uses, answered by the cloud in the desktop backend's own shapes (no machine).
   const CHAT_ACCOUNT = new Set(['/account/rating-config', '/account/rating', '/account/rating-comment',
-    '/account/request-access', '/account/limits', '/account/feedback']);
+    '/account/request-access', '/account/limits', '/account/feedback',
+    // Settings in Chat, answered by the cloud (app/chat/account_rpc.py) instead of starting a machine: Account (and the
+    // photo), My requests, My reports, Usage, the global instructions (kept on the account: the machine's file never
+    // reached Chat) and the organization's content.
+    '/account/details', '/account/profile', '/account/avatar', '/account/avatar-remove', '/account/refresh',
+    '/account/reset-learned', '/account/requests', '/account/requests-withdraw', '/account/reports',
+    '/account/reports-unread', '/account/reports-seen', '/account/ratings', '/account/usage', '/account/covered',
+    '/code/global_instructions/get', '/code/global_instructions/save', '/code/org/content',
+    // Settings > Connectors (the person's connectors, their organization's sign-ins, their own MCP servers). Settings
+    // preloads this list the first time it opens, so it was the first thing that started a machine.
+    '/connectors/list', '/connectors/version', '/connectors/connect', '/connectors/install', '/connectors/status',
+    '/connectors/disconnect', '/personal-mcp/list', '/personal-mcp/add', '/personal-mcp/update', '/personal-mcp/refresh',
+    '/personal-mcp/remove']);
+  // Code-only lists a Settings page reads (Memory's per-repository rules and instructions, the sandbox retention):
+  // nothing to show in Chat, and no reason to start a machine for it.
+  const CHAT_EMPTY = {
+    '/code/sandbox/retention/get': { days: 30 }, '/code/behavioral_rules/list_repos': { repos: [] },
+    '/code/behavioral_rules/list_rules': { rules: [] }, '/code/project_instructions/list_repos': { repos: [] },
+    '/code/project_instructions/get': { exists: false, content: '' }, '/plugins/installed': { plugins: [] },
+    // Settings > Connections (the organization's MCP connections Code uses): preloaded when Settings opens; hidden in Chat.
+    '/mcp/manifest': { granted: [], no_access: [] },
+  };
   // Remembered by this browser (a machine kept them in its models.json): the picked model, effort, show-thinking.
   const PREFS = 'chat-prefs';
   const prefs = () => store.get(PREFS, {}) || {};
@@ -543,6 +564,7 @@
             bootAnswers().then((b) => withPrefs(msg.path, (b && b[msg.path]) || {})).then((body) => reply(200, body));
             return;
           }
+          if (Object.prototype.hasOwnProperty.call(CHAT_EMPTY, msg.path) && noMachine()) { reply(200, CHAT_EMPTY[msg.path]); return; }
           if (CHAT_ACCOUNT.has(msg.path)) {
             window.__kryexChatCloudHost.call(msg.path.replace(/^\//, ''), msg.body || {})
               .then((r) => reply(r.status, r.body), () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
