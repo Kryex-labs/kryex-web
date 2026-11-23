@@ -100,6 +100,8 @@ async def proxy(request: web.Request, h: Helpers) -> web.StreamResponse:
         log.warning("chat: cloud unreachable for %s %s: %s", request.method, sub, e)
         return h.json_error(502, "Kryex Chat isn't reachable right now. Try again in a moment.")
     try:
+        if upstream.status >= 500 or upstream.status in (401, 403):
+            log.warning("chat: cloud answered %s for %s %s (user %s)", upstream.status, request.method, sub, u["uid"][:8])
         ctype = upstream.headers.get("Content-Type", "")
         if "text/event-stream" in ctype:
             resp = web.StreamResponse(status=upstream.status, headers={
