@@ -283,8 +283,42 @@
   const QUIET = new Set(['/health', '/code/sandbox/status', '/code/processes/list', '/kxweb/term/list', '/code/home/summary',
     '/code/home/git', '/code/usage/dashboard', '/code/memory/state', '/code/resume_notifications', '/code/held_calls',
     '/code/family/statuses', '/code/share/inbox', '/code/import/scan', '/plugins/marketplaces', '/plugins/installed',
-    '/account/covered', '/account/signed-out-notice', '/account/usage-decisions', '/account/reports-unread',
-    '/account/rating-config']);
+    '/account/covered', '/account/signed-out-notice', '/account/usage-decisions', '/account/reports-unread']);
+  // Account features a Chat page uses, answered by the cloud in the desktop backend's own shapes (no machine).
+  const CHAT_ACCOUNT = new Set(['/account/rating-config', '/account/rating', '/account/rating-comment',
+    '/account/request-access', '/account/limits', '/account/feedback']);
+  // Remembered by this browser (a machine kept them in its models.json): the picked model, effort, show-thinking.
+  const PREFS = 'chat-prefs';
+  const prefs = () => store.get(PREFS, {}) || {};
+  const setPref = (k, v) => { const p = prefs(); p[k] = v; store.set(PREFS, p); };
+  function answerHere(path, body) {
+    const b = body && typeof body === 'object' ? body : {};
+    if (path === '/models/set-active') {
+      if (b.id && !b.conv_id) setPref('active', String(b.id));      // a conversation's own pick rides with it
+      return { ok: true, compressed_now: false };
+    }
+    if (path === '/models/set-effort') {
+      const e = prefs().effort || {};
+      if (b.id) e[String(b.id)] = String(b.level || '');
+      setPref('effort', e);
+      return { ok: true };
+    }
+    if (path === '/code/thinking/set') { setPref('show_thinking', !!b.show); return { show: !!b.show }; }
+    if (path === '/code/skills/list') return { skills: [] };        // a chat can't load skills from a machine
+    if (path === '/plugins/commands') return { ok: true, commands: [] };
+    return null;
+  }
+  function withPrefs(path, body) {
+    const p = prefs();
+    if (path === '/models/list' && body && Array.isArray(body.models)) {
+      const ids = new Set(body.models.map((m) => m.id));
+      const out = { ...body, effort_by_model: { ...(body.effort_by_model || {}), ...(p.effort || {}) } };
+      if (p.active && ids.has(p.active)) out.active_code_id = out.active_ask_id = p.active;
+      return out;
+    }
+    if (path === '/code/thinking/get' && typeof p.show_thinking === 'boolean') return { show: p.show_thinking };
+    return body;
+  }
   const noMachine = () => MODE === 'chat' && !machineWanted;
   let boot = null;
   const bootAnswers = () => (boot = boot || fetch('/api/chat/bootstrap', { credentials: 'same-origin' })
@@ -368,10 +402,18 @@
           return;
         }
         if (noMachine()) {
+          const id = msg.id;
+          const reply = (status, body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status, body })); };
+          const here = answerHere(msg.path, msg.body);
+          if (here) { reply(200, here); return; }
           if (BOOT.has(msg.path) || QUIET.has(msg.path)) {
-            const id = msg.id;
-            (BOOT.has(msg.path) ? bootAnswers().then((b) => (b && b[msg.path]) || {}) : Promise.resolve({}))
-              .then((body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status: 200, body })); });
+            (BOOT.has(msg.path) ? bootAnswers().then((b) => withPrefs(msg.path, (b && b[msg.path]) || {})) : Promise.resolve({}))
+              .then((body) => reply(200, body));
+            return;
+          }
+          if (CHAT_ACCOUNT.has(msg.path)) {
+            window.__kryexChatCloudHost.call(msg.path.replace(/^\//, ''), msg.body || {})
+              .then((r) => reply(r.status, r.body), () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
             return;
           }
           ensureMachine(msg.path);           // something only a machine can answer: start it, as before
