@@ -344,12 +344,18 @@
     return body;
   }
   const noMachine = () => MODE === 'chat' && !machineWanted;
-  let boot = null;
-  const bootAnswers = () => (boot = boot || fetch('/api/chat/bootstrap', { credentials: 'same-origin' })
+  let boot = null, bootAt = 0;
+  const bootAnswers = () => (boot = boot || (bootAt = Date.now(), fetch('/api/chat/bootstrap', { credentials: 'same-origin' }))
     .then(async (r) => {
       if (r.status === 401) { reauth(); return {}; }
       return r.ok ? r.json() : {};
     }).catch(() => ({})));
+  // Another tab (or computer) may have changed the account's models -- a disconnect, a new connection, models added or
+  // removed. This tab only re-reads them when it changes something itself, so coming back to it after a while takes a
+  // fresh copy: the new /models/version makes models.js reload its list (its 3-second check).
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && MODE === 'chat' && boot && Date.now() - bootAt > 30000) freshBoot();
+  });
   function ensureMachine(why) {
     if (machineWanted) return;
     machineWanted = true;
@@ -442,9 +448,17 @@
       return r.status === 200 ? { ok: true, removed: true } : { ok: false, code: 'cloud_error', error: 'Couldn\u2019t disconnect. Try again.' };
     }
     if (path === '/models/openrouter-account') {
-      const kid = await accountKeyIdFor(b.id);
+      let kid = await accountKeyIdFor(b.id);
       if (!kid) return { ok: false, error: 'There is no OpenRouter connection on your account.' };
-      const r = await keysFetch(`keys/${kid}/account`);
+      let r = await keysFetch(`keys/${kid}/account`);
+      if (r.status === 404) {
+        // This page's list still names a connection that was disconnected (here or in another tab): refresh the list
+        // and use the account's current OpenRouter connection, if there is one.
+        freshBoot();
+        const now = await accountKeyIdFor('');
+        if (!now) return { ok: false, error: 'There is no OpenRouter connection on your account.' };
+        if (now !== kid) { kid = now; r = await keysFetch(`keys/${kid}/account`); }
+      }
       return (r.body && typeof r.body.ok === 'boolean') ? r.body : { ok: false, error: 'Couldn\u2019t reach OpenRouter right now.' };
     }
     if (path === '/models/list-price') return { ok: true, price: null };
