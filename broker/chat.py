@@ -35,7 +35,7 @@ log = logging.getLogger("broker.chat")
 PATHS = re.compile(r"^(rpc/code/[a-z_]+(/[a-z_-]+)?|"
                    r"rpc/account/(rating-config|rating|rating-comment|request-access|limits|feedback|details|profile|avatar|"
                    r"avatar-remove|refresh|reset-learned|requests|requests-withdraw|reports|reports-unread|reports-seen|"
-                   r"ratings|usage|covered)|"
+                   r"ratings|usage|covered|prefs|prefs-set)|"
                    r"rpc/connectors/(list|version|connect|install|status|disconnect)|"
                    r"rpc/personal-mcp/(list|add|update|refresh|remove)|"
                    r"bootstrap|models|keys|keys/models|keys/test|keys/openrouter|keys/openrouter/models|keys/[0-9a-f-]{36}|"

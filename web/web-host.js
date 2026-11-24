@@ -601,6 +601,13 @@
           location.href = `/signin?next=${encodeURIComponent(location.pathname)}`;
           return;
         }
+        // Preferences that follow the account (prefs-sync.js): the cloud keeps them, in Chat and in Code alike.
+        if (msg.path === '/account/prefs' || msg.path === '/account/prefs-set') {
+          window.__kryexChatCloudHost.call(msg.path.replace(/^[/]/, ''), msg.body || {})
+            .then((r) => { if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: r.status, body: r.body })); },
+                  () => { if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 502, body: { ok: false } })); });
+          return;
+        }
         // The desktop app lists the person's cloud sessions beside its own; here the sessions ARE the cloud ones.
         if (msg.path === '/cloud/sessions') {
           // Not "ok": no Kryex Cloud section here (sessions.js cloudOn), no hint either.
