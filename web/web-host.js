@@ -288,6 +288,7 @@
     // web's sign-in is the site's own cookie. Unanswered here it started a machine each time a Chat tab got focus back.
     '/account/wake']);
   // Account features a Chat page uses, answered by the cloud in the desktop backend's own shapes (no machine).
+  const PROFILE_CHANGES = new Set(['/account/profile', '/account/avatar', '/account/avatar-remove']);
   const CHAT_ACCOUNT = new Set(['/account/rating-config', '/account/rating', '/account/rating-comment',
     '/account/request-access', '/account/limits', '/account/feedback',
     // Settings in Chat, answered by the cloud (app/chat/account_rpc.py) instead of starting a machine: Account (and the
@@ -632,8 +633,11 @@
           }
           if (Object.prototype.hasOwnProperty.call(CHAT_EMPTY, msg.path) && noMachine()) { reply(200, CHAT_EMPTY[msg.path]); return; }
           if (CHAT_ACCOUNT.has(msg.path)) {
+            // A changed name or photo: the next /account/state (the sidebar chip, the home greeting) reads it fresh.
+            const renamed = PROFILE_CHANGES.has(msg.path);
             window.__kryexChatCloudHost.call(msg.path.replace(/^\//, ''), msg.body || {})
-              .then((r) => reply(r.status, r.body), () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
+              .then(async (r) => { if (renamed && r.status === 200) await freshBoot(); reply(r.status, r.body); },
+                    () => reply(502, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
             return;
           }
         }
