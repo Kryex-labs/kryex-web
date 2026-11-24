@@ -34,16 +34,10 @@
 
 /* Chat is a conversation: no project tools. They are all in Code. */
 /* Settings in Chat shows what Chat uses: the Code-only sections (their data lives on the cloud machine) are hidden. */
-html[data-kx-mode="chat"] .settings-nav-item[data-section="capabilities"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="websearch"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="skills"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="connections"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="plugins"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="gateway"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="terminal"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="import"],
-html[data-kx-mode="chat"] .settings-nav .nav-label[data-i18n="st.computer"],
-html[data-kx-mode="chat"] #settings-nav .nav-label[data-i18n="st.computer"] { display: none; }
+/* Every Settings section shows in Chat too (2026-11-24). The ones whose settings live on the Kryex computer say so
+   and open in Code (web-host.js MACHINE_SECTIONS) instead of being hidden. */
+.kxw-in-code { margin-top: 6px; }
+.kxw-in-code .set-desc { max-width: 560px; }
 html[data-kx-mode="chat"] #toggle-terminal,
 html[data-kx-mode="chat"] #toggle-browser,
 html[data-kx-mode="chat"] #toggle-files,

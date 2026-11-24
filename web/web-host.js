@@ -653,6 +653,12 @@
             if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: {} }));
             return;
           }
+          if (MODE === 'chat' && window.__kxwMachineRoute?.(msg.path)) {
+            // A computer-only Settings section opened from Chat: it says "Open in Code" (MACHINE_SECTIONS); nothing starts.
+            if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200,
+              body: { ok: false, code: 'in_code', error: 'This lives on your Kryex computer: open it in Code.' } }));
+            return;
+          }
           ensureMachine(msg.path);           // something only a machine can answer: start it, as before
         }
         if (MODE_FILTERED.has(msg.path) && msg.id) modeAsked.set(msg.id, msg.path);
@@ -1505,6 +1511,45 @@
     try { await window.__kryexSwitchMode?.(location.pathname.startsWith('/code') ? 'code' : 'chat'); } finally { fromHistory = false; }
   });
   window.__kxwSwitchMode = (to) => window.__kryexSwitchMode?.(to);
+  // Settings sections whose settings live ON the Kryex computer (the Code tab's machine). In Chat they show (never
+  // hidden) with one line saying so and Open in Code, which switches to Code (starting the computer) and opens that
+  // section. Their calls are answered here meanwhile, so opening one from Chat never starts a computer by itself.
+  const MACHINE_SECTIONS = new Set(['websearch', 'connections', 'plugins', 'gateway', 'import', 'skills']);
+  const MACHINE_ROUTES = /^\/(websearch|gateway|plugins)\/|^\/code\/(import|skills)\/|^\/mcp\/request-access$/;
+  window.__kxwMachineRoute = (path) => MACHINE_ROUTES.test(String(path || ''));
+  let inCodeWatch = null;
+  function showInCode(section) {
+    const box = document.getElementById('settings-content');
+    if (!box || box.querySelector('#kxw-open-in-code')) return;
+    const title = document.querySelector(`.settings-nav-item[data-section="${section}"] span`)?.textContent?.trim() || 'These settings';
+    const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    box.innerHTML = `<h2>${esc(title)}</h2>
+      <div class="set-group kxw-in-code"><div class="set-row">
+        <div class="set-label"><div class="set-title">These settings live on your Kryex computer</div>
+          <div class="set-desc">The Code tab runs on it. Open Code to see and change them; your computer starts if it's asleep.</div></div>
+        <button type="button" class="btn btn-sm btn-primary" id="kxw-open-in-code">Open in Code</button>
+      </div></div>`;
+    box.querySelector('#kxw-open-in-code')?.addEventListener('click', async () => {
+      inCodeWatch?.disconnect(); inCodeWatch = null;
+      try { await window.__kxwSwitchMode('code'); } catch { /* the tab bar still works */ }
+      setTimeout(() => window.__kryexOpenSettings?.(section), 300);
+    });
+  }
+  window.addEventListener('kryex:settings-section-shown', (e) => {
+    const section = e.detail?.section;
+    inCodeWatch?.disconnect(); inCodeWatch = null;
+    if (MODE !== 'chat' || !noMachine() || !MACHINE_SECTIONS.has(section)) return;
+    const box = document.getElementById('settings-content');
+    setTimeout(() => showInCode(section), 0);             // after the section's own first paint
+    // The section's own code may paint again when its (answered-here) calls come back: keep the line in place.
+    if (box && window.MutationObserver) {
+      inCodeWatch = new MutationObserver(() => {
+        if (window.__kryexCurrentSettingsSection?.() !== section || MODE !== 'chat') { inCodeWatch?.disconnect(); inCodeWatch = null; return; }
+        showInCode(section);
+      });
+      inCodeWatch.observe(box, { childList: true });
+    }
+  });
   // A new, unsent session belongs to the tab it was opened in. Opening a session from the Activity list switches tabs
   // without switching the folder, so the next "New session" in Chat used to start inside the Code repo (and the
   // reverse). Only a fresh session is ever moved: one with history or still running never is.
