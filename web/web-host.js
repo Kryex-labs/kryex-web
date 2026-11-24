@@ -332,7 +332,6 @@
       return { ok: true };
     }
     if (path === '/code/thinking/set') { setPref('show_thinking', !!b.show); return { show: !!b.show }; }
-    if (path === '/code/skills/list') return { skills: [] };        // a chat can't load skills from a machine
     if (path === '/plugins/commands') return { ok: true, commands: [] };
     return null;
   }
