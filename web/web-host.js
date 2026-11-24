@@ -302,7 +302,10 @@
     // preloads this list the first time it opens, so it was the first thing that started a machine.
     '/connectors/list', '/connectors/version', '/connectors/connect', '/connectors/install', '/connectors/status',
     '/connectors/disconnect', '/personal-mcp/list', '/personal-mcp/add', '/personal-mcp/update', '/personal-mcp/refresh',
-    '/personal-mcp/remove']);
+    '/personal-mcp/remove',
+    // Settings > Skills: the person's own, their organization's and Kryex's built-in skills, kept with the account
+    '/code/skills/list', '/code/skills/save', '/code/skills/delete', '/code/skills/toggle', '/code/skills/extract_file',
+    '/code/org/suggest_skill']);
   // Code-only lists a Settings page reads (Memory's per-repository rules and instructions, the sandbox retention):
   // nothing to show in Chat, and no reason to start a machine for it.
   const CHAT_EMPTY = {
@@ -1552,8 +1555,8 @@
   // Settings sections whose settings live ON the Kryex computer (the Code tab's machine). In Chat they show (never
   // hidden) with one line saying so and Open in Code, which switches to Code (starting the computer) and opens that
   // section. Their calls are answered here meanwhile, so opening one from Chat never starts a computer by itself.
-  const MACHINE_SECTIONS = new Set(['websearch', 'connections', 'plugins', 'gateway', 'import', 'skills']);
-  const MACHINE_ROUTES = /^\/(websearch|gateway|plugins)\/|^\/code\/(import|skills)\/|^\/mcp\/request-access$/;
+  const MACHINE_SECTIONS = new Set(['websearch', 'connections', 'plugins', 'gateway', 'import']);
+  const MACHINE_ROUTES = /^\/(websearch|gateway|plugins)\/|^\/code\/import\/|^\/mcp\/request-access$/;
   window.__kxwMachineRoute = (path) => MACHINE_ROUTES.test(String(path || ''));
   let inCodeWatch = null;
   function showInCode(section) {
