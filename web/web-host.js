@@ -602,7 +602,8 @@
           return;
         }
         // Preferences that follow the account (prefs-sync.js): the cloud keeps them, in Chat and in Code alike.
-        if (msg.path === '/account/prefs' || msg.path === '/account/prefs-set') {
+        // ...and what Kryex remembers about the person (Settings > Memory; app/chat/memory.py).
+        if (msg.path === '/account/prefs' || msg.path === '/account/prefs-set' || /^\/code\/chat_memory\/[a-z]+$/.test(msg.path || '')) {
           window.__kryexChatCloudHost.call(msg.path.replace(/^[/]/, ''), msg.body || {})
             .then((r) => { if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: r.status, body: r.body })); },
                   () => { if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 502, body: { ok: false } })); });
