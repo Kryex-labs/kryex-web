@@ -1512,6 +1512,43 @@
     try { await window.__kryexSwitchMode?.(location.pathname.startsWith('/code') ? 'code' : 'chat'); } finally { fromHistory = false; }
   });
   window.__kxwSwitchMode = (to) => window.__kryexSwitchMode?.(to);
+  // A page left open -- an installed phone app resumed from the background, a tab open for days -- keeps the release
+  // it loaded (the phone apps missed whole releases this way). Coming back into view, and every 10 minutes, it asks
+  // which release is live (/api/web/version). A newer one: back from the background with nothing in progress (no reply
+  // running, nothing typed) it reloads at once; otherwise a one-tap "reload" note, so nothing is ever lost.
+  (() => {
+    const mine = document.querySelector('meta[name="kx-build"]')?.content || '';
+    if (!mine) return;
+    let last = 0, newer = false, offered = false;
+    const busy = () => {
+      if (document.getElementById('send-btn')?.classList.contains('stop')) return true;
+      if ((document.getElementById('composer-input')?.value || '').trim()) return true;
+      const a = document.activeElement;
+      return !!(a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && String(a.value || '').trim());
+    };
+    async function check(resumed) {
+      if (!newer) {
+        if (Date.now() - last < 60000) return;
+        last = Date.now();
+        try {
+          const r = await fetch('/api/web/version', { cache: 'no-store', credentials: 'same-origin' });
+          const j = await r.json();
+          newer = !!(j && j.build && j.build !== mine);
+        } catch { return; }
+        if (!newer) return;
+      }
+      if (resumed && !busy()) { location.reload(); return; }
+      if (!offered) {
+        offered = true;
+        window.__kryexToast?.('Kryex has been updated. Tap here to load the new version.',
+          { level: 'info', duration: 0, onClick: () => location.reload() });
+      }
+    }
+    window.__kxwCheckUpdate = check;
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(true); });
+    window.addEventListener('pageshow', (e) => { if (e.persisted) check(true); });    // restored from the back/forward cache
+    setInterval(() => { if (!document.hidden) check(false); }, 10 * 60 * 1000);
+  })();
   // Settings sections whose settings live ON the Kryex computer (the Code tab's machine). In Chat they show (never
   // hidden) with one line saying so and Open in Code, which switches to Code (starting the computer) and opens that
   // section. Their calls are answered here meanwhile, so opening one from Chat never starts a computer by itself.

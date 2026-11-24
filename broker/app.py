@@ -464,6 +464,26 @@ def prewarm(uid: str, size: str = "chat") -> None:
     _prewarming[uid] = asyncio.create_task(run())
 
 
+_BUILD = {"id": ""}
+
+
+def build_id() -> str:
+    """Which web release this is: the built page's own fingerprint (it names every file by its content hash), so it
+    changes with any change to the app and nothing else."""
+    if not _BUILD["id"]:
+        try:
+            _BUILD["id"] = hashlib.sha256((WEB_DIR / "index.html").read_bytes()).hexdigest()[:16]
+        except Exception:
+            return ""
+    return _BUILD["id"]
+
+
+async def api_web_version(_):
+    """The live release, for a page left open (an installed phone app resumed from the background, a tab open for
+    days) to notice a newer one and reload itself (web-host.js). No account data."""
+    return web.json_response({"build": build_id()}, headers={"Cache-Control": "no-store"})
+
+
 async def app_page(request):
     u = current_user(request)
     if not u:
@@ -474,7 +494,7 @@ async def app_page(request):
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     # An opaque per-account tag (not the id or email) so web-host.js keeps its instant-start copy per account.
     tag = hmac.new(signer.key, f"kx-account:{u['uid']}".encode(), hashlib.sha256).hexdigest()[:16]
-    html = html.replace("<head>", f'<head>\n<meta name="kx-account" content="{tag}">', 1)
+    html = html.replace("<head>", f'<head>\n<meta name="kx-account" content="{tag}">\n<meta name="kx-build" content="{build_id()}">', 1)
     # The page's own CSP is in its <meta> (build_web.py); a header adds what a meta tag can't: no framing.
     resp = web.Response(text=html, content_type="text/html", headers={
         "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
@@ -1056,6 +1076,7 @@ def build_app() -> web.Application:
     app.router.add_get("/code", app_page)
     app.router.add_get("/ws", ws_relay)
     app.router.add_get("/api/me", api_me)
+    app.router.add_get("/api/web/version", api_web_version)
     app.router.add_post("/api/auth/collect", api_auth_collect)
     app.router.add_post("/api/signout", api_signout)
     app.router.add_post("/api/events", api_events)
