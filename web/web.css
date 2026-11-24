@@ -41,7 +41,9 @@ html[data-kx-mode="chat"] .settings-nav-item[data-section="connections"],
 html[data-kx-mode="chat"] .settings-nav-item[data-section="plugins"],
 html[data-kx-mode="chat"] .settings-nav-item[data-section="gateway"],
 html[data-kx-mode="chat"] .settings-nav-item[data-section="terminal"],
-html[data-kx-mode="chat"] .settings-nav-item[data-section="import"] { display: none; }
+html[data-kx-mode="chat"] .settings-nav-item[data-section="import"],
+html[data-kx-mode="chat"] .settings-nav .nav-label[data-i18n="st.computer"],
+html[data-kx-mode="chat"] #settings-nav .nav-label[data-i18n="st.computer"] { display: none; }
 html[data-kx-mode="chat"] #toggle-terminal,
 html[data-kx-mode="chat"] #toggle-browser,
 html[data-kx-mode="chat"] #toggle-files,

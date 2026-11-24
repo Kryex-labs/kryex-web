@@ -382,13 +382,14 @@
   async function removeOwnModel(id) {
     const m = /^own:([0-9a-f-]{36}):(.+)$/.exec(String(id || ''));
     if (!m) return { status: 400, body: { ok: false, error: 'Not a saved-key model.' } };
-    const list = await keysFetch('keys');
-    const key = ((list.body && list.body.keys) || []).find((k) => k.id === m[1]);
-    if (!key) { await freshBoot(); return { status: 200, body: { ok: true } }; }
-    const left = (key.models || []).filter((x) => x !== m[2]);
-    const r = left.length ? await keysFetch(`keys/${m[1]}`, 'PATCH', { models: left }) : await keysFetch(`keys/${m[1]}`, 'DELETE');
+    const r = await keysFetch(`keys/${m[1]}`, 'PATCH', { remove: [m[2]] });
     await freshBoot();
-    return r.status === 200 ? { status: 200, body: { ok: true } } : r;
+    if (r.status === 404) return { status: 200, body: { ok: true } };              // already gone
+    if (r.status !== 200) {
+      const d = r.body && r.body.detail;
+      return { status: 200, body: { ok: false, error: (typeof d === 'string' && d) || (d && d.message) || 'Couldn\u2019t remove it.' } };
+    }
+    return { status: 200, body: { ok: true } };
   }
   // Settings > Models' Add model form in Chat: the key goes to the person's Kryex account (the cloud seals it), for the
   // providers Kryex Chat can call; never to a machine. Several models picked from one key's list share one saved key
@@ -413,8 +414,58 @@
     const b = String(base || '').trim().replace(/\/+$/, '');
     return !b || b === CHAT_KEY_PROVIDERS[provider].replace(/\/+$/, '');
   };
+  // The desktop's OpenRouter page (models.js) asks its backend for these; in Chat the account answers: the key stays in
+  // the cloud, the page works by the account key's id.
+  const ACCOUNT_CARD = new Set(['/models/account-key-sync', '/models/account-key-remove', '/models/openrouter-account',
+    '/models/list-price']);
+  async function accountKeyIdFor(id) {
+    const m = /^own:([0-9a-f-]{36}):/.exec(String(id || ''));
+    if (m) return m[1];
+    const list = await keysFetch('keys');                 // the account's OpenRouter connection (one per account)
+    const k = ((list.body && list.body.keys) || []).find((x) => x.provider === 'openrouter');
+    return k ? k.id : '';
+  }
   async function chatModelsCall(path, body) {
     const b = body && typeof body === 'object' ? body : {};
+    if (path === '/models/account-key-sync') {
+      const kid = await accountKeyIdFor(b.id);
+      if (!kid) return { ok: false, code: 'no_key', error: 'There is no OpenRouter connection on your account.' };
+      const list = await keysFetch('keys');
+      const k = ((list.body && list.body.keys) || []).find((x) => x.id === kid);
+      return { ok: true, account_key_id: kid, models: k ? (k.models || []).length : 0, capped: false };
+    }
+    if (path === '/models/account-key-remove') {
+      const kid = await accountKeyIdFor(b.id);
+      if (!kid) return { ok: true, removed: false };
+      const r = await keysFetch(`keys/${kid}`, 'DELETE');
+      await freshBoot();
+      return r.status === 200 ? { ok: true, removed: true } : { ok: false, code: 'cloud_error', error: 'Couldn\u2019t disconnect. Try again.' };
+    }
+    if (path === '/models/openrouter-account') {
+      const kid = await accountKeyIdFor(b.id);
+      if (!kid) return { ok: false, error: 'There is no OpenRouter connection on your account.' };
+      const r = await keysFetch(`keys/${kid}/account`);
+      return (r.body && typeof r.body.ok === 'boolean') ? r.body : { ok: false, error: 'Couldn\u2019t reach OpenRouter right now.' };
+    }
+    if (path === '/models/list-price') return { ok: true, price: null };
+    if (path === '/models/discover' && String(b.provider || '').toLowerCase() === 'openrouter') {
+      const r = await keysFetch('keys/openrouter/models', 'POST', {});   // OpenRouter's list is public: no key needed or sent
+      return r.status === 200 && r.body && r.body.ok ? { ok: true, models: r.body.models || [] }
+        : { ok: false, error: 'Couldn\u2019t load OpenRouter\u2019s models. Try again.' };
+    }
+    if (path === '/models/save' && b.account_key_id) {
+      const kid = String(b.account_key_id);
+      const m = b.model || {};
+      const modelId = String(m.model_id || '').trim();
+      if (!/^[0-9a-f-]{36}$/.test(kid) || !modelId) return { ok: false, error: 'Pick a model.' };
+      const r = await keysFetch(`keys/${kid}`, 'PATCH', { add: [modelId] });
+      await freshBoot();
+      if (r.status !== 200) {
+        const d = r.body && r.body.detail;
+        return { ok: false, error: (typeof d === 'string' && d) || (d && d.message) || 'Couldn\u2019t add the model.' };
+      }
+      return { ok: true, id: `own:${kid}:${modelId}` };
+    }
     if (path === '/models/test') {
       const m = b.model || {};
       const saved = /^own:([0-9a-f-]{36}):/.exec(String(b.id || m.id || ''));
@@ -550,7 +601,8 @@
           const reply = (status, body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status, body })); };
           const here = answerHere(msg.path, msg.body);
           if (here) { reply(200, here); return; }
-          if (msg.path === '/models/save' || msg.path === '/models/discover' || msg.path === '/models/test') {
+          if (msg.path === '/models/save' || msg.path === '/models/discover' || msg.path === '/models/test'
+              || ACCOUNT_CARD.has(msg.path)) {
             chatModelsCall(msg.path, msg.body).then((body) => reply(200, body),
               () => reply(200, { ok: false, error: 'Kryex isn’t reachable right now. Try again in a moment.' }));
             return;
@@ -920,6 +972,13 @@
   window.kryex = {
     platform: 'linux',
     host: 'web',
+    // Settings > Models' OpenRouter page calls this like the desktop's preload bridge: on the web the page goes to
+    // openrouter.ai and comes back (openrouter-note.js); the cloud keeps the key, never this page.
+    openrouter: {
+      connect: async () => (window.__kryexOrWebSignIn ? window.__kryexOrWebSignIn()
+        : { ok: false, message: 'Signing in to OpenRouter is not available here yet. Reload the page and try again.' }),
+      cancel: () => {},
+    },
     postToHost: send,
     onHostMessage: (cb) => { listeners.push(cb); early.splice(0).forEach((d) => cb(d)); },
     window: { minimize: noop, maximize: noop, close: noop },

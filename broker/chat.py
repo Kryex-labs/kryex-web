@@ -38,7 +38,8 @@ PATHS = re.compile(r"^(rpc/code/[a-z_]+(/[a-z_-]+)?|"
                    r"ratings|usage|covered)|"
                    r"rpc/connectors/(list|version|connect|install|status|disconnect)|"
                    r"rpc/personal-mcp/(list|add|update|refresh|remove)|"
-                   r"bootstrap|models|keys|keys/models|keys/test|keys/openrouter|keys/[0-9a-f-]{36}|"
+                   r"bootstrap|models|keys|keys/models|keys/test|keys/openrouter|keys/openrouter/models|keys/[0-9a-f-]{36}|"
+                   r"keys/[0-9a-f-]{36}/account|"
                    r"files/[A-Za-z0-9_-]{1,64}|raw/[A-Za-z0-9_-]{1,64})$")
 TURN_MAX = 40 * 1024 * 1024       # a message with pasted images (each up to 8 MB, base64)
 UPLOAD_MAX = 15 * 1024 * 1024     # a 10 MB file as base64 JSON
