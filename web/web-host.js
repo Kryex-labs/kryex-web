@@ -145,7 +145,7 @@
     try { localStorage.setItem(STORE + 'reauth', String(Date.now())); } catch { /* storage blocked */ }
     forgetAll();
     fetch('/api/signout', { method: 'POST', credentials: 'same-origin' })
-      .finally(() => location.replace(`/signin?next=${encodeURIComponent(location.pathname)}`));
+      .finally(() => location.replace(`/signin?next=${encodeURIComponent(signinNext())}`));
   }
   // Once after the machine was replaced by a newer image (broker/gke.py): say what that meant.
   window.addEventListener('kryex:backend-ready', () => {
@@ -379,6 +379,13 @@
   // The person's own keys saved to the account (/api/chat/keys -> the cloud). Removing one of their models in
   // Settings > Models takes it off that key (the key goes when its last model does) -- in Chat that's the account,
   // never a machine. The startup answers are read again so the model list shows the change.
+  // Where sign-in returns to: this page, keeping OpenRouter's ?code=&state= when Connect OpenRouter brought the person
+  // back here (signin.js accepts exactly that, nothing else).
+  function signinNext() {
+    const q = new URLSearchParams(location.search), code = q.get('code') || '', state = q.get('state') || '';
+    const safe = (v) => /^[A-Za-z0-9._~-]{1,512}$/.test(v);
+    return location.pathname + (safe(code) && safe(state) ? `?code=${code}&state=${state}` : '');
+  }
   async function keysFetch(path, method, body) {
     const r = await fetch(`/api/chat/${path}`, { method: method || 'GET', credentials: 'same-origin',
       headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
@@ -555,6 +562,16 @@
       if (r.status === 200) await freshBoot();
       return r;
     },
+    // Connect OpenRouter waiting with the ACCOUNT (a new OpenRouter user may take a while, or finish in another tab):
+    // the cloud makes the sign-in, finishes it from any tab, and says on return whether one is still waiting.
+    openrouterStart: (b) => keysFetch('keys/openrouter/start', 'POST', b || {}),
+    openrouterComplete: async (code, state) => {
+      const r = await keysFetch('keys/openrouter/complete', 'POST', { code, state });
+      if (r.status === 200) await freshBoot();
+      return r;
+    },
+    openrouterPending: () => keysFetch('keys/openrouter/pending', 'POST', {}),
+    openrouterDismiss: () => keysFetch('keys/openrouter/dismiss', 'POST', {}),
     personalKeysAllowed: async () => !!(((await bootAnswers())['/models/list'] || {}).local_models_enabled),
     // The cloud says whether this person gets the once-only note (staff first, then everyone: KRYEX_OPENROUTER_NOTE).
     openrouterNote: async () => !!(((await bootAnswers())['/models/list'] || {}).openrouter_note),
@@ -600,7 +617,7 @@
           return;
         }
         if (/^\/account\/(signin|signin-browser|signup|oauth|verify-otp)$/.test(msg.path || '')) {
-          location.href = `/signin?next=${encodeURIComponent(location.pathname)}`;
+          location.href = `/signin?next=${encodeURIComponent(signinNext())}`;
           return;
         }
         // Preferences that follow the account (prefs-sync.js): the cloud keeps them, in Chat and in Code alike.

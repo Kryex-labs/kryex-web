@@ -487,7 +487,13 @@ async def api_web_version(_):
 async def app_page(request):
     u = current_user(request)
     if not u:
-        raise web.HTTPFound(f"/signin?next={request.path}")
+        # Back from OpenRouter (Connect OpenRouter) while signed out: keep its ?code=&state= through sign-in -- the
+        # code lasts 10 minutes and the cloud keeps the rest (signin.js accepts exactly this shape).
+        code, state = request.query.get("code", ""), request.query.get("state", "")
+        safe = re.compile(r"^[A-Za-z0-9._~-]{1,512}$")
+        nxt = request.path + (f"?code={code}&state={state}" if safe.match(code) and safe.match(state) else "")
+        from urllib.parse import quote as _quote
+        raise web.HTTPFound("/signin?next=" + _quote(nxt, safe=""))
     # Chat runs on Kryex Cloud's chat service (broker/chat.py): opening it never starts a machine. Code needs one.
     if request.path.startswith("/code"):
         prewarm(u["uid"], "code")

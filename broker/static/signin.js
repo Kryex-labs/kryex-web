@@ -17,7 +17,8 @@
   const buttons = [...document.querySelectorAll('[data-provider]')], status = $('#status'), err = $('#err');
   const next = (() => {
     const n = new URLSearchParams(location.search).get('next') || '/chat';
-    return /^\/(chat|code)$/.test(n) ? n : '/chat';             // only our own pages (no open redirect)
+    // only our own pages (no open redirect) -- with OpenRouter's code and state when Connect OpenRouter came back here
+    return /^\/(chat|code)(\?code=[A-Za-z0-9._~-]{1,512}&state=[A-Za-z0-9._~-]{1,512})?$/.test(n) ? n : '/chat';
   })();
   let busy = false;
 
@@ -83,7 +84,7 @@
       try {
         r = await fetch('/api/auth/collect', { method: 'POST', headers: { 'Content-Type': 'application/json' },
           credentials: 'same-origin', body: JSON.stringify({ state: init.state, poll_key: init.poll_key,
-            mode: next === '/code' ? 'code' : 'chat' }) });    // the machine starts at the size that page needs
+            mode: next.startsWith('/code') ? 'code' : 'chat' }) });    // the machine starts at the size that page needs
         j = await r.json().catch(() => ({}));
       } catch { await new Promise((ok) => setTimeout(ok, 2000)); continue; }
       if (r.ok && j.ok) {
