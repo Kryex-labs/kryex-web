@@ -89,9 +89,36 @@ def main():
         shutil.copy(HERE / "web" / icon, OUT / "assets" / "img" / icon)
     shutil.copy(HERE / "web" / "manifest.json", OUT / "assets" / "manifest.json")
     shutil.copy(HERE / "build" / "upstream" / "UPSTREAM.json", OUT / "UPSTREAM.json")
+    n = fingerprint(OUT)
+    print(f"fingerprinted {n} script / stylesheet URLs in index.html")
     minify_and_compress(OUT)
     size = sum(p.stat().st_size for p in OUT.rglob("*") if p.is_file())
     print(f"built {OUT} ({size / 1e6:.1f} MB on disk incl. .br/.gz); CSP: {csp}")
+
+
+def fingerprint(out: Path) -> int:
+    """Every js/ and css/ file index.html loads gets ?v=<its own content hash> (preload links too). The broker caches a
+    ?v= URL for a week as immutable, and the desktop's hand-bumped numbers (stream.js?v=307) were missed for several
+    changes on 2026-11-25: browsers kept running week-old copies after a release. Hashed here, after every web patch
+    and before minifying (deterministic), a changed file always has a new URL and an unchanged one stays cached."""
+    import hashlib
+    page = out / "index.html"
+    html = page.read_text(encoding="utf-8")
+    seen = {}
+
+    def stamp(m):
+        attr, path = m.group(1), m.group(2)
+        f = out / path
+        if not f.is_file():
+            return m.group(0)
+        if path not in seen:
+            seen[path] = hashlib.sha256(f.read_bytes()).hexdigest()[:10]
+        return f'{attr}="{path}?v={seen[path]}"'
+    html = re.sub(r'\b(src|href)="((?:js|css)/[^"?#]+\.(?:js|css))(?:\?v=[^"]*)?"', stamp, html)
+    left = [u for u, v in re.findall(r'(?:src|href)="((?:js|css)/[^"?]+)\?v=([^"]*)"', html) if not re.fullmatch(r"[0-9a-f]{10}", v)]
+    assert not left, f"hand-numbered URLs left: {left[:5]}"
+    page.write_text(html, encoding="utf-8")
+    return len(seen)
 
 
 def minify_and_compress(out: Path) -> None:
