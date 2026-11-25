@@ -417,8 +417,9 @@
     groq: 'https://api.groq.com/openai/v1', together: 'https://api.together.ai/v1', fireworks: 'https://api.fireworks.ai/inference/v1',
     cohere: 'https://api.cohere.ai/compatibility/v1', xai: 'https://api.x.ai/v1', perplexity: 'https://api.perplexity.ai',
     cerebras: 'https://api.cerebras.ai/v1', deepinfra: 'https://api.deepinfra.com/v1/openai', nvidia: 'https://integrate.api.nvidia.com/v1',
+    hopscotch: 'https://api.hopscotchlabs.ai/v1',
   };
-  const NOT_IN_CHAT = 'On the web, Chat can use keys for Anthropic, OpenAI, OpenRouter, Google Gemini, Mistral, DeepSeek, Groq, '
+  const NOT_IN_CHAT = 'On the web, Chat can use keys for Anthropic, OpenAI, OpenRouter, Hopscotch, Google Gemini, Mistral, DeepSeek, Groq, '
     + 'Together AI, Fireworks AI, Cohere, xAI, Perplexity, Cerebras, DeepInfra and NVIDIA at their own addresses. '
     + 'This one works in the Kryex desktop app.';
   const savedThisPage = new Map();                    // provider + key fingerprint -> saved key id (this page only)
@@ -436,7 +437,7 @@
     '/models/list-price']);
   async function accountKeyIdFor(id) {
     const m = /^own:([0-9a-f-]{36}):/.exec(String(id || ''));
-    if (m) return m[1];
+    if (m) return m[1];      // any provider's saved key (OpenRouter, Hopscotch): the cloud answers for that key
     const list = await keysFetch('keys');                 // the account's OpenRouter connection (one per account)
     const k = ((list.body && list.body.keys) || []).find((x) => x.provider === 'openrouter');
     return k ? k.id : '';
@@ -509,10 +510,15 @@
       const provider = String(m.provider || '').toLowerCase();
       if (!CHAT_KEY_PROVIDERS[provider] || !officialBase(provider, m.base_url)) return { ok: false, error: NOT_IN_CHAT };
       const key = String(m.api_key || '');
-      if (!key || key === '__MASKED__') return { ok: false, error: 'Paste the API key to check it.' };
-      const r = await keysFetch('keys/models', 'POST', { provider, key });
+      const saved = /^own:([0-9a-f-]{36}):/.exec(String(m.id || b.clone_from || ''));
+      let r;
+      if ((!key || key === '__MASKED__') && saved) r = await keysFetch('keys/models', 'POST', { key_id: saved[1] });   // the account's key, opened in the cloud
+      else if (!key || key === '__MASKED__') return { ok: false, error: 'Paste the API key to check it.' };
+      else r = await keysFetch('keys/models', 'POST', { provider, key });
+      const entries = r.body && Array.isArray(r.body.entries) ? r.body.entries : null;
       const ids = (r.body && r.body.models) || [];
-      return r.status === 200 ? { ok: true, models: ids.map((id) => ({ id, label: id })) }
+      if (r.status === 200 && provider === 'hopscotch' && !ids.length) return { ok: false, error: 'Hopscotch didn’t accept that key (or listed no models).' };
+      return r.status === 200 ? { ok: true, models: entries || ids.map((id) => ({ id, label: id })) }
         : { ok: false, error: (r.body && (r.body.detail || r.body.error)) || 'Couldn’t list the models.' };
     }
     // /models/save
