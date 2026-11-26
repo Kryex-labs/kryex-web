@@ -8,6 +8,9 @@ _local_repos). A temporary DATA_DIR; no network.
   NP3 it shows in the Code tab's resume list (_local_repos) as a project on this machine (local: true); clones don't
   NP4 at most MAX_PROJECTS -> 409 with plain words (open one, delete one, or connect GitHub)
   NP5 the route: /kxweb/project/new answers {ok, path} to the page
+  NP6 two quick clicks with the same name: each gets its own folder, no error
+  NP7 a project folder without git history (init failed) is still listed for "resume"; the 409 names only real ways
+      out (open one, connect GitHub -- the Files panel has no delete)
 """
 import asyncio, json, os, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +63,23 @@ try:
 
     check("NP5 the route is wired: /kxweb/project/new -> kxgit.new_project",
           '"/kxweb/project/new"' in sd_src and "kxgit.new_project" in sd_src)
+    check("NP7b the 409 names only real ways out (no 'delete ... in the Files panel')",
+          "Files panel" not in out5.get("error", "") and "Open one of them" in out5.get("error", ""), out5)
+
+    import threading
+    real_projects = kxgit.PROJECTS
+    kxgit.PROJECTS = os.path.join(tmp, "race", "my_projects")     # its own folder (git's read-only files outlive rmtree on Windows)
+    res = []
+    ts = [threading.Thread(target=lambda: res.append(kxgit.new_project("Twin"))) for _ in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    names6 = sorted(o.get("name") for st_, o in res)
+    check("NP6 four quick clicks with one name -> four folders, no error", [st_ for st_, o in res] == [200] * 4
+          and names6 == ["Twin", "Twin-2", "Twin-3", "Twin-4"], res)
+
+    kxgit.PROJECTS = real_projects
+    os.makedirs(os.path.join(kxgit.PROJECTS, "no-history"))
+    repos7 = {r["full_name"]: r.get("local") for r in ns["_local_repos"]()}
+    check("NP7 a project without git history is still listed for resume (local)", repos7.get("my_projects/no-history") is True, repos7)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 print(f"\n{PASS} passed, {FAIL} failed")

@@ -492,7 +492,8 @@ def _local_repos() -> list:
                 continue
             for name in os.listdir(od):
                 rd = os.path.join(od, name)
-                if os.path.isdir(os.path.join(rd, ".git")) and not os.path.islink(rd):
+                if (os.path.isdir(os.path.join(rd, ".git")) or (owner == "my_projects" and os.path.isdir(rd))) \
+                        and not os.path.islink(rd) and not name.startswith("."):
                     out.append({"full_name": f"{owner}/{name}", "path": rd, "used": os.path.getmtime(rd),
                                 # started without GitHub (kxgit.new_project): it lives only on this machine
                                 **({"local": True} if owner == "my_projects" else {})})

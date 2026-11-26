@@ -149,7 +149,7 @@ html[data-kx-mode="chat"] .kxw-repo { display: none; }
 .kxw-start-note { margin: 0; color: var(--text-3, #9a9a9a); font: 400 12.5px/1.45 Inter, system-ui, sans-serif; }
 .kxw-start-list { min-height: 0; max-height: 220px; }
 .kxw-start-gh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 10px; margin-top: 2px;
-  border-top: 1px solid var(--border, rgba(255,255,255,.08)); }
+  border-top: 1px solid var(--line); }
 .kxw-start-gh .btn { border-radius: 8px; }
 .kxw-start-gh span { color: var(--text-3, #9a9a9a); font: 400 12.5px/1.4 Inter, system-ui, sans-serif; flex: 1; min-width: 200px; }
 .kxw-start-back { margin-top: 2px; }

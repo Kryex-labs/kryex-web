@@ -179,15 +179,21 @@ def new_project(name: str = "") -> tuple[int, dict]:
     """A new project on this machine, no GitHub: {ok, path, name, full_name}. 409 past MAX_PROJECTS."""
     have = projects()
     if len(have) >= MAX_PROJECTS:
-        return 409, {"error": f"You already have {MAX_PROJECTS} projects on your cloud machine. Open one of them, delete "
-                              "one in the Files panel, or connect GitHub.", "limit": MAX_PROJECTS}
+        return 409, {"error": f"You already have {MAX_PROJECTS} projects on your cloud machine. Open one of them, or "
+                              "connect GitHub to keep working on more.", "limit": MAX_PROJECTS}
     title = str(name or "").strip()[:60] or "My project"
     base = _slug(title) or "my-project"
+    os.makedirs(PROJECTS, exist_ok=True)
     slug, i = base, 2
-    while os.path.exists(f"{PROJECTS}/{slug}"):
-        slug, i = f"{base}-{i}", i + 1
+    while True:                                      # two quick clicks: each gets its own folder, never an error
+        try:
+            os.mkdir(f"{PROJECTS}/{slug}")
+            break
+        except FileExistsError:
+            slug, i = f"{base}-{i}", i + 1
+            if i > 500:
+                return 409, {"error": "Too many projects with that name. Pick another name."}
     dest = f"{PROJECTS}/{slug}"
-    os.makedirs(dest)
     with open(f"{dest}/README.md", "w", encoding="utf-8") as f:
         f.write(README.format(title=title))
     acc = _account()
@@ -197,8 +203,11 @@ def new_project(name: str = "") -> tuple[int, dict]:
            "-c", f"user.email={email}", "-C", dest]
     env = _env()                                     # no ~/.gitconfig: a planted config can't run anything here
     for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", f"Start {title}")):
-        r = subprocess.run([*git, *args], env=env, capture_output=True, timeout=30)
-        if r.returncode != 0:                        # a folder without history still works: the agent can use it
+        try:
+            r = subprocess.run([*git, *args], env=env, capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            break
+        if r.returncode != 0:                        # a folder without history still works (and is still listed)
             break
     return 200, {"ok": True, "path": dest, "name": slug, "full_name": f"my_projects/{slug}"}
 
