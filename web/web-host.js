@@ -628,7 +628,11 @@
         }
         // Preferences that follow the account (prefs-sync.js): the cloud keeps them, in Chat and in Code alike.
         // ...and what Kryex remembers about the person (Settings > Memory; app/chat/memory.py).
-        if (msg.path === '/account/prefs' || msg.path === '/account/prefs-set' || /^\/code\/chat_memory\/[a-z]+$/.test(msg.path || '')) {
+        // ...and the mic (stream.js dictation): the browser records, Kryex Cloud transcribes (app/chat/rpc.py
+        // code/voice/transcribe_groq, the same Groq call and limits as the desktop app). No machine: dictating in Code
+        // never waits for one to start.
+        if (msg.path === '/account/prefs' || msg.path === '/account/prefs-set' || /^\/code\/chat_memory\/[a-z]+$/.test(msg.path || '')
+            || msg.path === '/code/voice/transcribe_groq') {
           window.__kryexChatCloudHost.call(msg.path.replace(/^[/]/, ''), msg.body || {})
             .then((r) => { if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: r.status, body: r.body })); },
                   () => { if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 502, body: { ok: false } })); });
@@ -1988,7 +1992,6 @@
   /* ── Desktop-only areas: a short note instead of an empty screen ────── */
   const DESKTOP_ONLY = [
     ['#toggle-browser', 'The built-in browser is in the Code tab.', () => MODE !== 'code'],
-    ['#mic-btn', 'Voice input is in Kryex Code desktop.', () => true],
   ];
   document.addEventListener('click', (e) => {
     for (const [sel, text, when] of DESKTOP_ONLY) {

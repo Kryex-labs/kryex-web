@@ -23,11 +23,10 @@
 }
 
 /* ── Only controls that work in a browser ──────────────────────────────────────────────────────────
-   The desktop app's native menu, folder picking, voice and auto-update need the desktop app: hidden here rather
-   than shown dead. */
+   The desktop app's native menu, folder picking and auto-update need the desktop app: hidden here rather than shown
+   dead. The mic works here (2026-11-26): the browser records, Kryex Cloud transcribes (web-host.js, Chat and Code). */
 #app-menu-btn,
 #ws-badge,
-#mic-btn,
 #menu-check-updates,
 .composer-bar > .btn.btn-icon:first-child,
 .home-sec:has(> .home-nudge) { display: none !important; }   /* "No workspace selected. Pick a workspace" */
