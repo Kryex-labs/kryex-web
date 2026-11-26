@@ -387,12 +387,30 @@ async def favicon(_):
     raise web.HTTPMovedPermanently("/assets/img/kryex-agent-mark.png")
 
 
+_STATIC_V: dict = {}
+
+
+def static_version(name: str) -> str:
+    """A /static/ file's own fingerprint (its content hash), for its ?v= on the sign-in page: a versioned file is cached
+    for a week (static_file), so a hand-bumped number that was forgotten kept returning visitors on the old script."""
+    try:
+        f = STATIC_DIR / name
+        key = (name, f.stat().st_mtime_ns)
+        if key not in _STATIC_V:
+            _STATIC_V[key] = hashlib.sha256(f.read_bytes()).hexdigest()[:12]
+        return _STATIC_V[key]
+    except OSError:
+        return "0"
+
+
 async def signin_page(request):
     if current_user(request):
         raise web.HTTPFound("/chat")
     import html as _html
     page = (STATIC_DIR / "signin.html").read_text(encoding="utf-8").replace(
         "{{KRYEX_CLOUD_URL}}", _html.escape(KRYEX_CLOUD_URL, quote=True))
+    page = re.sub(r'(/static/([A-Za-z0-9._-]+))\?v=[A-Za-z0-9._-]*',
+                  lambda m: f"{m.group(1)}?v={static_version(m.group(2))}", page)
     return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store", "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; "
         f"font-src https://fonts.gstatic.com; connect-src 'self' {KRYEX_CLOUD_URL}; img-src 'self' data:; "

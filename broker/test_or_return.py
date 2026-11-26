@@ -5,6 +5,8 @@
   OR1 /chat?code=&state= signed out -> sign-in, with next keeping exactly code and state (the code lasts 10 minutes and
       the cloud keeps the rest of the sign-in); anything unsafe in them -> plain /chat
   OR2 signin.js accepts that next (and only our own pages with exactly code + state): no open redirect
+  OR3 utm tags kept through the signed-out redirect (and nothing else)
+  OR4 signin.js / signin.css named by content hash on the sign-in page (a week-long cache never serves an old one)
 """
 import asyncio, os, re, sys
 from urllib.parse import unquote
@@ -50,6 +52,17 @@ async def main():
               and "ref" not in q4, loc4)
         check("OR3 markup, overlong or smuggling tags are dropped (never a second next)",
               unquote(loc5) == "/signin?next=/chat", loc5)
+        # The sign-in page's own files are cached for a week when versioned: their ?v= is their content hash, so a
+        # changed signin.js is never answered from a returning visitor's old copy.
+        import hashlib
+        page = await (await cl.get("/signin")).text()
+        want = {n: hashlib.sha256(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", n), "rb").read()).hexdigest()[:12]
+                for n in ("signin.js", "signin.css")}
+        got = dict(re.findall(r'/static/(signin\.(?:js|css))\?v=([A-Za-z0-9._-]+)', page))
+        r6 = await cl.get(f"/static/signin.js?v={got.get('signin.js')}")
+        check("OR4 the sign-in page names signin.js / signin.css by their content hash (never a stale week-long copy)",
+              got == want and r6.status == 200 and "immutable" in r6.headers.get("Cache-Control", "")
+              and "sourceNote" in await r6.text(), (got, want))
     finally:
         await cl.close()
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "signin.js"), encoding="utf-8").read()
