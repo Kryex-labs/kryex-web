@@ -1394,7 +1394,12 @@
       track('start_choice_shown', { has: shown ? 1 : 0 });
       frame(head(shown ? 'Switch project' : 'Start building', 'Loading…') + '<div class="kxw-gh-load" aria-hidden="true"></div>');
       let local = [];
-      try { const r = await rpc('/kxweb/github/local', {}); local = (r.body && r.body.repos) || []; } catch { /* none listed */ }
+      // The machine may still be starting: the screen never waits on it for more than a few seconds (the list is just
+      // left out; starting a project waits for the machine like any request).
+      try {
+        const r = await Promise.race([rpc('/kxweb/github/local', {}), new Promise((res) => setTimeout(() => res(null), 5000))]);
+        local = (r && r.body && r.body.repos) || [];
+      } catch { /* none listed */ }
       if (!dlg) return;
       const rows = local.slice(0, 12).map((x) => `<button type="button" class="kxw-gh-row${x.full_name === shown ? ' current' : ''}" `
         + `data-p="${esc(x.path)}" data-n="${esc(x.full_name)}" role="option"><span class="kxw-gh-name">${esc(nice(x.full_name))}</span>`

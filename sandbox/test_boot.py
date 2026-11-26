@@ -10,6 +10,8 @@ A stand-in broker on this computer answers /api/machine/boot once per code, like
   MB4 a refused code (used / wrong / expired): the machine stops at once (exit 4), no backend ever started
   MB5 the broker unreachable: retries for about a minute, then stops (exit 4), no backend ever started
   MB6 the backend, the terminal's shell and git still work after the trade (a session's command runs; git runs)
+  MB7 a machine started with its own code slot (KX_BOOT_GEN, broker gke.py since 2026-11-26) names it when it trades
+      (X-Kryex-Boot-Gen), and comes up
 """
 import asyncio, json, os, secrets, subprocess, sys, threading, time, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -26,7 +28,7 @@ class Broker(BaseHTTPRequestHandler):
         self.rfile.read(int(self.headers.get("content-length") or 0))
         auth = self.headers.get("Authorization", "")
         code = auth[7:] if auth.startswith("Bearer ") else ""
-        calls.append((self.path, self.headers.get("X-Kryex-Machine"), code[:6]))
+        calls.append((self.path, self.headers.get("X-Kryex-Machine"), code[:6], self.headers.get("X-Kryex-Boot-Gen", "")))
         if self.path != "/api/machine/boot" or self.headers.get("X-Kryex-Machine") != MACHINE or codes.get(code) is not False:
             self.send_response(403); self.end_headers(); return
         codes[code] = True
@@ -53,11 +55,11 @@ def docker(*a, **kw):
     return subprocess.run(["docker", *a], capture_output=True, text=True, **kw)
 
 
-def run(name, code, url=None, port=18090):
+def run(name, code, url=None, port=18090, gen=""):
     docker("rm", "-f", name)
     r = docker("run", "-d", "--name", name, "--add-host", "host.docker.internal:host-gateway", "-p", f"127.0.0.1:{port}:8080",
                "-e", f"SANDBOX_BOOT={code}", "-e", f"KX_BOOT_URL={url or f'http://host.docker.internal:{PORT}/api/machine/boot'}",
-               "-e", f"KX_MACHINE={MACHINE}", "-e", "SANDBOX_DEVICE_ID=dev-mb", IMAGE)
+               "-e", f"KX_MACHINE={MACHINE}", "-e", "SANDBOX_DEVICE_ID=dev-mb", *(["-e", f"KX_BOOT_GEN={gen}"] if gen else []), IMAGE)
     return r.returncode == 0
 
 
@@ -153,6 +155,22 @@ check("MB5 the broker unreachable: retried (~1 min), then exit 4; the backend ne
       ec5 == 4 and time.time() - t0 > 40 and "boot attempt 8" in logs5 and "backend started" not in logs5,
       (ec5, round(time.time() - t0), logs5[-300:]))
 docker("rm", "-f", "kxboot5")
+
+# MB7
+code7, gen7 = secrets.token_urlsafe(32), "0123456789ab"
+codes[code7] = False
+calls.clear()
+run("kxboot7", code7, port=18093, gen=gen7)
+up7 = False
+end7 = time.time() + 60
+while time.time() < end7 and not up7:
+    try:
+        up7 = urllib.request.urlopen("http://127.0.0.1:18093/healthz", timeout=2).status == 200
+    except Exception:
+        time.sleep(1)
+check("MB7 started with its own code slot: names it (X-Kryex-Boot-Gen) when it trades, and comes up",
+      up7 and any(c[0] == "/api/machine/boot" and c[3] == gen7 for c in calls), (up7, calls))
+docker("rm", "-f", "kxboot7")
 
 srv.shutdown()
 print(f"\n{PASS} passed, {FAIL} failed")
