@@ -21,6 +21,23 @@
     return /^\/(chat|code)(\?code=[A-Za-z0-9._~-]{1,512}&state=[A-Za-z0-9._~-]{1,512})?$/.test(n) ? n : '/chat';
   })();
   let busy = false;
+  // How this person found us, for Kryex staff's Sign-ups page (kryex-cloud app/signup_sources.py): the same small note
+  // the website keeps in its kx_src cookie -- the referring site's name, the utm tags on this page's address, the page,
+  // the time. No ids, nothing personal, nothing stored on this device: it goes only with the sign-in's start, and Kryex
+  // Cloud keeps it only for a NEW account (the website's own note, from an earlier visit, wins).
+  const sourceNote = (() => {
+    try {
+      const q = new URLSearchParams(location.search);
+      let r = '';
+      try {
+        const h = document.referrer ? new URL(document.referrer).hostname.toLowerCase().replace(/^www\./, '') : '';
+        if (h && !/(^|\.)kryexlabs\.com$/.test(h) && h !== location.hostname) r = h.slice(0, 120);
+      } catch { r = ''; }
+      return new URLSearchParams({ r, s: (q.get('utm_source') || '').slice(0, 80), m: (q.get('utm_medium') || '').slice(0, 80),
+        c: (q.get('utm_campaign') || '').slice(0, 120), l: location.pathname.slice(0, 200),
+        t: String(Math.floor(Date.now() / 1000)) }).toString();
+    } catch { return ''; }
+  })();
 
   function say(text) { status.textContent = text; status.hidden = !text; }
   function fail(text) {
@@ -45,7 +62,8 @@
     const w = window.open('about:blank', 'kryex-signin', 'popup,width=480,height=720');
     let init;
     try {
-      const r = await fetch(`${KRYEX}/auth/session/init?client=web&bind=1`, { method: 'POST', body: '' });
+      const src = sourceNote ? `&src=${encodeURIComponent(sourceNote)}` : '';
+      const r = await fetch(`${KRYEX}/auth/session/init?client=web&bind=1${src}`, { method: 'POST', body: '' });
       init = await r.json();
       if (!r.ok || !init.state || !init.poll_key) throw new Error(init.detail || 'start failed');
     } catch {

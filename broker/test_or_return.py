@@ -38,6 +38,18 @@ async def main():
               loc)
         check("OR1 unsafe characters, or a code without its state: just the page", unquote(loc2.split("next=", 1)[1]) == "/chat"
               and unquote(loc3.split("next=", 1)[1]) == "/code", (loc2, loc3))
+        # A campaign link straight to the app (signed out): its utm tags reach the sign-in page's first-visit note.
+        r4 = await cl.get("/chat?utm_source=chatgpt.com&utm_medium=referral&utm_campaign=ai%20answers&ref=x", allow_redirects=False)
+        loc4 = r4.headers.get("Location", "")
+        q4 = dict(x.split("=", 1) for x in loc4.split("?", 1)[1].split("&"))
+        r5 = await cl.get('/chat?utm_source=<script>&utm_campaign=' + "x" * 200 + "&utm_medium=a%26next%3D%2F%2Fevil", allow_redirects=False)
+        loc5 = r5.headers.get("Location", "")
+        check("OR3 a campaign link to the app, signed out: sign-in keeps utm_source / medium / campaign, nothing else",
+              unquote(q4.get("next", "")) == "/chat" and unquote(q4.get("utm_source", "")) == "chatgpt.com"
+              and unquote(q4.get("utm_medium", "")) == "referral" and unquote(q4.get("utm_campaign", "")) == "ai answers"
+              and "ref" not in q4, loc4)
+        check("OR3 markup, overlong or smuggling tags are dropped (never a second next)",
+              unquote(loc5) == "/signin?next=/chat", loc5)
     finally:
         await cl.close()
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "signin.js"), encoding="utf-8").read()

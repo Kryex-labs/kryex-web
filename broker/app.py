@@ -493,7 +493,12 @@ async def app_page(request):
         safe = re.compile(r"^[A-Za-z0-9._~-]{1,512}$")
         nxt = request.path + (f"?code={code}&state={state}" if safe.match(code) and safe.match(state) else "")
         from urllib.parse import quote as _quote
-        raise web.HTTPFound("/signin?next=" + _quote(nxt, safe=""))
+        # A link to the app with campaign tags (e.g. ChatGPT's ?utm_source=chatgpt.com): keep them for the sign-in
+        # page's first-visit note (signin.js) -- plain tags only, nothing else from the address.
+        tag = re.compile(r"^[A-Za-z0-9._~ -]{1,120}$")
+        utm = "".join(f"&{k}={_quote(request.query[k], safe='')}" for k in ("utm_source", "utm_medium", "utm_campaign")
+                      if tag.match(request.query.get(k, "")))
+        raise web.HTTPFound("/signin?next=" + _quote(nxt, safe="") + utm)
     # Chat runs on Kryex Cloud's chat service (broker/chat.py): opening it never starts a machine. Code needs one.
     if request.path.startswith("/code"):
         prewarm(u["uid"], "code")
