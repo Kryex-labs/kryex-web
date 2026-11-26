@@ -127,7 +127,9 @@ def security_headers(prod: bool) -> dict:
         "X-Frame-Options": "DENY",
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Resource-Policy": "same-origin",
-        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        # microphone=(self): the mic in Chat and Code (dictation, 2026-11-26) -- this site's own pages only, never a
+        # frame from anywhere else. With microphone=() every browser refused it before even asking the person.
+        "Permissions-Policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
     }
     if prod:
         h["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"

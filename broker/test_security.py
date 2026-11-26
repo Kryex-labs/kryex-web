@@ -35,5 +35,11 @@ for name, (req, want) in CASES.items():
     got = S.client_ip(req)
     bad += got != want
     print(("PASS " if got == want else "FAIL ") + f"{name}: {got}")
+
+# The page's Permissions-Policy: the mic for this site's own pages (Chat and Code dictation), nothing else opened up.
+pp = {k.strip(): v for k, v in (x.split("=", 1) for x in S.security_headers(True)["Permissions-Policy"].split(","))}
+ok = pp.get("microphone") == "(self)" and all(pp.get(k) == "()" for k in ("camera", "geolocation", "payment", "usb"))
+bad += not ok
+print(("PASS " if ok else "FAIL ") + f"Permissions-Policy: microphone for this site only, the rest still off: {pp}")
 print("ALL PASS" if not bad else f"{bad} FAILED")
 sys.exit(1 if bad else 0)
