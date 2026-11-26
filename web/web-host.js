@@ -1128,12 +1128,15 @@
     sync();
   }, { once: true });
 
-  /* ── Code tab: GitHub first ─────────────────────────────────────────────
-     Kryex works on a GitHub repo in the Code tab, so that is the first thing it asks for: connect GitHub (the Kryex
-     GitHub App, the same connection as Settings > Connectors), pick a repo, and it is cloned into this person's cloud
-     machine under /data/workspace/<owner>/<repo>. Git on the machine goes through Kryex Cloud's proxy (no GitHub token
-     on the machine), so the agent can also clone a repo it is asked about mid-session. The title bar's repo chip
-     switches repo at any time: a NEW session in that repo (an open conversation is never moved). */
+  /* ── Code tab: a project to work in ──────────────────────────────────────
+     The first thing the Code tab offers: START A NEW PROJECT right here (no GitHub: a folder with its own git history on
+     this person's cloud machine, /data/workspace/my_projects/<name> -- sandbox/kxgit.py new_project; downloadable as a
+     .zip from the Files panel), or WORK ON A GITHUB REPO: connect GitHub (the Kryex GitHub App, the same connection as
+     Settings > Connectors), pick a repo, and it is cloned into /data/workspace/<owner>/<repo>. Until 2026-11-26 GitHub
+     was the only way in: 31 of 74 people who opened Code never even clicked "Connect GitHub". Git on the machine goes
+     through Kryex Cloud's proxy (no GitHub token on the machine), so the agent can also clone a repo it is asked about
+     mid-session. The title bar's chip switches project / repo at any time: a NEW session there (an open conversation
+     is never moved). */
   let codeReady = false;
   function initCode() {
     if (codeReady) return;
@@ -1142,6 +1145,10 @@
     const rpc = (path, body) => (window.__rpc ? window.__rpc('POST', path, body || {}) : Promise.reject(new Error('not ready')));
     const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     let shown = repoOf(workspace);
+    // A project started here (no GitHub) is shown by its name; a repo by owner/repo.
+    const PROJ = 'my_projects/';
+    const nice = (s) => (String(s || '').startsWith(PROJ) ? String(s).slice(PROJ.length) : String(s || ''));
+    const isProject = (s) => String(s || '').startsWith(PROJ);
 
     function chip() {
       let el = document.getElementById('kxw-repo');
@@ -1150,15 +1157,17 @@
       if (!el) {
         el = document.createElement('button');
         el.type = 'button'; el.id = 'kxw-repo'; el.className = 'kxw-repo';
-        el.addEventListener('click', () => openPicker());
+        el.addEventListener('click', () => startChooser());
         const after = document.getElementById('session-id');
         if (after) after.after(el); else bar.prepend(el);
       }
       el.innerHTML = '<svg class="ico ico-sm" aria-hidden="true"><use href="#i-folder"/></svg>'
-        + `<span class="kxw-repo-full">${esc(shown || 'Choose a repo')}</span>`
-        + `<span class="kxw-repo-short">${esc(shown ? shown.split('/').pop() : 'Repo')}</span>`     // phones: just the repo's name
+        + `<span class="kxw-repo-full">${esc(nice(shown) || 'Start a project')}</span>`
+        + `<span class="kxw-repo-short">${esc(shown ? nice(shown).split('/').pop() : 'Project')}</span>`   // phones: just the name
         + '<svg class="ico ico-xs" aria-hidden="true"><use href="#i-chevron-down"/></svg>';
-      el.title = shown ? `Working in ${shown}. Click to switch repo` : 'Connect GitHub and choose a repo';
+      el.title = !shown ? 'Start a project, or work on a GitHub repo'
+        : isProject(shown) ? `Working in ${nice(shown)}, a project on your Kryex cloud machine. Click to switch or start another`
+          : `Working in ${shown}. Click to switch`;
       el.classList.toggle('kxw-repo-empty', !shown);
     }
     window.addEventListener('kxw:workspace', (e) => {
@@ -1223,9 +1232,11 @@
         + `<ul class="kxw-gh-perks">${perks.map(([ic, t, d]) => `<li><svg class="ico" aria-hidden="true"><use href="#${ic}"/></svg>`
           + `<div><b>${esc(t)}</b><span>${esc(d)}</span></div></li>`).join('')}</ul>`
         + `<button type="button" class="btn btn-primary kxw-gh-big" data-go>${reconnect ? 'Reconnect GitHub' : 'Connect GitHub'}</button>`
+        + '<button type="button" class="btn btn-outline kxw-gh-big kxw-gh-back" data-new>Start a new project without GitHub</button>'
         + '<button type="button" class="btn btn-outline kxw-gh-big kxw-gh-back" data-back>Cancel and back to Chat</button>'
         + '</div>');
       box.querySelector('[data-go]').addEventListener('click', () => { track('gh_connect_click', { reconnect: !!reconnect }); connectFlow('connect'); });
+      box.querySelector('[data-new]').addEventListener('click', () => startChooser());
       box.querySelector('[data-back]').addEventListener('click', toChat);
       setTimeout(() => box.querySelector('[data-go]')?.focus(), 0);
     }
@@ -1327,7 +1338,8 @@
       track('gh_repos', { count: repos.length });
       if (!repos.length) {
         return message('No repos shared with Kryex yet', 'Choose the repos Kryex can work on, on GitHub.',
-          [{ label: 'Choose repos on GitHub', run: () => connectFlow('install') }]);
+          [{ label: 'Choose repos on GitHub', run: () => connectFlow('install') },
+           { label: 'Start a new project instead', run: () => startChooser() }]);
       }
       const box = frame(head('Choose a repo', 'Kryex clones it into your cloud machine. Your sessions are grouped by repo.')
         + '<input class="input kxw-gh-search" type="search" placeholder="Search your repos…" aria-label="Search your repos">'
@@ -1376,6 +1388,71 @@
       }
     }
 
+    // Start building: a new project right here (no GitHub), one of this machine's projects / repos, or a GitHub repo.
+    // The first screen of the Code tab when there is nothing yet, and what the title bar's chip opens.
+    async function startChooser() {
+      track('start_choice_shown', { has: shown ? 1 : 0 });
+      frame(head(shown ? 'Switch project' : 'Start building', 'Loading…') + '<div class="kxw-gh-load" aria-hidden="true"></div>');
+      let local = [];
+      try { const r = await rpc('/kxweb/github/local', {}); local = (r.body && r.body.repos) || []; } catch { /* none listed */ }
+      if (!dlg) return;
+      const rows = local.slice(0, 12).map((x) => `<button type="button" class="kxw-gh-row${x.full_name === shown ? ' current' : ''}" `
+        + `data-p="${esc(x.path)}" data-n="${esc(x.full_name)}" role="option"><span class="kxw-gh-name">${esc(nice(x.full_name))}</span>`
+        + `<span class="kxw-gh-tag">${x.local ? 'On your cloud machine' : 'GitHub'}</span></button>`).join('');
+      const box = frame(head(shown ? 'Switch project' : 'Start building',
+          shown ? '' : 'Start a project right here, or work on one of your GitHub repos.')
+        + '<div class="kxw-start">'
+        + '<label class="kxw-start-label" for="kxw-pname">New project</label>'
+        + '<div class="kxw-start-row"><input id="kxw-pname" class="input" maxlength="60" placeholder="My project" autocomplete="off">'
+        + '<button type="button" class="btn btn-primary" data-new>Start a new project</button></div>'
+        + '<p class="kxw-start-note">No GitHub needed. It lives on your Kryex cloud machine: download it as a .zip from the Files '
+        + 'panel any time.</p>'
+        + (rows ? `<div class="kxw-start-label">Your projects and repos</div><div class="kxw-gh-list kxw-start-list" role="listbox" `
+          + `aria-label="Your projects and repos">${rows}</div>` : '')
+        + '<div class="kxw-start-gh"><button type="button" class="btn btn-outline" data-gh>Work on a GitHub repo</button>'
+        + '<span>Recommended for anything you want to keep: your work stays in your own GitHub.</span></div>'
+        + (shown ? '' : '<button type="button" class="kxw-gh-more kxw-start-back" data-back>Back to Chat</button>')
+        + '</div>');
+      wireClose(box);
+      const name = box.querySelector('#kxw-pname');
+      const go = () => newProject(name.value);
+      box.querySelector('[data-new]').addEventListener('click', go);
+      name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+      box.querySelector('[data-gh]').addEventListener('click', () => { track('gh_from_start'); openPicker(); });
+      box.querySelector('[data-back]')?.addEventListener('click', toChat);
+      box.querySelectorAll('[data-p]').forEach((b) => b.addEventListener('click', () => {
+        track('project_switch', { local: isProject(b.dataset.n) ? 1 : 0 });
+        switchTo(b.dataset.p, b.dataset.n);
+      }));
+      setTimeout(() => (rows ? box.querySelector('[data-new]') : name)?.focus(), 0);
+    }
+    async function switchTo(path, fullName) {
+      window.__kryexNewSession?.();                         // a fresh session: an open conversation never moves
+      await window.__kryexSwitchWorkspace?.(path);
+      shown = fullName || repoOf(path); chip(); close(); store.set('last-repo', shown);
+    }
+    async function newProject(name) {
+      track('project_new_click');
+      frame(head('Starting your project', 'Setting it up on your cloud machine…') + '<div class="kxw-gh-load" aria-hidden="true"></div>');
+      try {
+        const r = await rpc('/kxweb/project/new', { name: String(name || '').trim() });
+        if (r.status !== 200 || !r.body || !r.body.path) {
+          const e = new Error((r.body && r.body.error) || 'The project couldn’t be created. Try again in a moment.');
+          e.limit = r.status === 409;
+          throw e;
+        }
+        await switchTo(r.body.path, r.body.full_name);
+        track('project_new_ok');
+        window.__kryexToast?.('Your project is ready: tell Kryex what to build.', { level: 'info', icon: 'i-check', duration: 10000,
+          detail: 'It lives on your Kryex cloud machine. Download it from the Files panel any time, or connect GitHub to keep it safe.' });
+      } catch (e) {
+        track('project_new_failed', { error: e.message });
+        message('Couldn’t start the project', e.message,
+          [{ label: e.limit ? 'Open one of my projects' : 'Try again', run: () => startChooser() },
+           { label: 'Work on a GitHub repo', run: () => openPicker() }]);
+      }
+    }
+
     let asking = false;
     const dismissed = new Set();
     async function checkRequests() {
@@ -1399,6 +1476,7 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRequests(); });
 
     window.__kxwOpenRepoPicker = openPicker;
+    window.__kxwStartChooser = startChooser;
     window.__kxwCodeShown = () => { chip(); resumeOrPick(); };
     // Coming back to Code: the repo you used last is simply there (it is already on the machine: nothing is cloned
     // again). The picker opens by itself only the first time, when no repo has been cloned yet; the chip opens it
@@ -1410,7 +1488,7 @@
       if (shown || dlg || MODE !== 'code') return;
       const last = store.get('last-repo', '');
       const pick = local.find((x) => x.full_name === last) || local[0];
-      if (!pick) { openPicker(); return; }
+      if (!pick) { startChooser(); return; }                 // nothing yet: a new project or a GitHub repo
       const cv = window.__kryexActiveConv?.();
       if (!cv || !cv.repoRoot) await window.__kryexSwitchWorkspace?.(pick.path);   // an unsent session follows it
       else window.kryex.workspace.set(pick.path);                                   // never move a session with history

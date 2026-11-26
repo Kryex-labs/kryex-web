@@ -603,7 +603,9 @@ async def _cloud_github(u: dict, method: str, path: str, body: bytes = b"") -> w
 # and a few short fields. Never repo contents, tokens or emails. Rate-limited per person.
 EVENTS = {"gh_welcome", "gh_connect_click", "gh_connect_started", "gh_connect_done", "gh_connect_waiting_gave_up",
           "gh_install_started", "gh_install_done", "gh_install_waiting_gave_up", "gh_repos", "gh_clone_ok",
-          "gh_clone_failed", "gh_error", "gh_back_to_chat", "gh_switch_account"}
+          "gh_clone_failed", "gh_error", "gh_back_to_chat", "gh_switch_account",
+          # the Code tab's first screen (web-host.js startChooser): a project without GitHub, or a repo
+          "start_choice_shown", "gh_from_start", "project_new_click", "project_new_ok", "project_new_failed", "project_switch"}
 
 
 async def api_events(request):
@@ -763,7 +765,7 @@ async def api_machine_boot(request):
     if not hasattr(machines, "boot_exchange"):
         return json_error(404, "Not found.")
     try:
-        got = await machines.boot_exchange(machine, boot[:200])
+        got = await machines.boot_exchange(machine, boot[:200], request.headers.get("X-Kryex-Boot-Gen", "")[:16])
     except Exception as e:
         log.warning("machine boot for %s failed: %s", machine[:12], e)
         return json_error(503, "Unavailable right now.")

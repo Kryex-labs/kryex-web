@@ -140,6 +140,21 @@ html[data-kx-mode="chat"] #toggle-changes { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .kxw-gh-load { animation: none; opacity: .6; } }
 html[data-kx-mode="chat"] .kxw-repo { display: none; }
 
+/* Code tab, first screen: a new project (no GitHub) or a repo */
+.kxw-start { display: flex; flex-direction: column; gap: 10px; }
+.kxw-start-label { font: 600 12.5px/1.3 Inter, system-ui, sans-serif; color: var(--text-2, #c8c8c8); margin-top: 4px; }
+.kxw-start-row { display: flex; gap: 8px; }
+.kxw-start-row .input { flex: 1; min-width: 0; }
+.kxw-start-row .btn { flex: none; border-radius: 8px; }
+.kxw-start-note { margin: 0; color: var(--text-3, #9a9a9a); font: 400 12.5px/1.45 Inter, system-ui, sans-serif; }
+.kxw-start-list { min-height: 0; max-height: 220px; }
+.kxw-start-gh { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-top: 10px; margin-top: 2px;
+  border-top: 1px solid var(--border, rgba(255,255,255,.08)); }
+.kxw-start-gh .btn { border-radius: 8px; }
+.kxw-start-gh span { color: var(--text-3, #9a9a9a); font: 400 12.5px/1.4 Inter, system-ui, sans-serif; flex: 1; min-width: 200px; }
+.kxw-start-back { margin-top: 2px; }
+@media (max-width: 520px) { .kxw-start-row { flex-direction: column; } .kxw-start-row .btn { width: 100%; justify-content: center; } }
+
 .kxw-gh-push { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: center; cursor: pointer;
   font: 500 13px/1.35 Inter, system-ui, sans-serif; color: var(--text-2, #cfcfcf); }
 .kxw-gh-push input { margin: 0; accent-color: var(--accent, #6b9bff); }

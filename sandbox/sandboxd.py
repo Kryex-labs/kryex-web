@@ -48,6 +48,7 @@ import re as _re  # noqa: E402
 TOKEN = os.environ.get("SANDBOX_TOKEN", "")
 DATA_KEY = os.environ.get("SANDBOX_DATA_KEY", "")
 BOOT_URL = os.environ.get("KX_BOOT_URL", "")
+BOOT_GEN = os.environ.get("KX_BOOT_GEN", "")[:16]
 MACHINE = os.environ.get("KX_MACHINE", "")
 BACKEND_DIR = os.environ.get("BACKEND_DIR", "/app/backend")
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -465,6 +466,8 @@ async def kxweb(client: "Client", obj: dict):
             status, out = await kxgit.clone(str(body.get("full_name") or ""))
         elif path == "/kxweb/github/local":
             status, out = 200, {"repos": await asyncio.to_thread(_local_repos)}
+        elif path == "/kxweb/project/new" and isinstance(body, dict):
+            status, out = await asyncio.to_thread(kxgit.new_project, str(body.get("name") or ""))
         elif path.startswith("/kxweb/upload/") and isinstance(body, dict):
             status, out = await asyncio.to_thread(kxfiles.handle, path, body)
         elif path.startswith("/kxweb/term/") and isinstance(body, dict):
@@ -490,7 +493,9 @@ def _local_repos() -> list:
             for name in os.listdir(od):
                 rd = os.path.join(od, name)
                 if os.path.isdir(os.path.join(rd, ".git")) and not os.path.islink(rd):
-                    out.append({"full_name": f"{owner}/{name}", "path": rd, "used": os.path.getmtime(rd)})
+                    out.append({"full_name": f"{owner}/{name}", "path": rd, "used": os.path.getmtime(rd),
+                                # started without GitHub (kxgit.new_project): it lives only on this machine
+                                **({"local": True} if owner == "my_projects" else {})})
     except OSError:
         pass
     return sorted(out, key=lambda r: -r["used"])
@@ -558,7 +563,9 @@ def boot_exchange(boot: str) -> bool:
     for attempt in range(8):                              # ~1 minute: the broker may be busy starting up
         req = urllib.request.Request(BOOT_URL, data=b"{}", method="POST",
                                      headers={"Authorization": f"Bearer {boot}", "X-Kryex-Machine": MACHINE,
-                                              "Content-Type": "application/json"})
+                                              "Content-Type": "application/json",
+                                              # which start's code (broker gke.py: each start has its own)
+                                              **({"X-Kryex-Boot-Gen": BOOT_GEN} if BOOT_GEN else {})})
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
                 j = json.loads(r.read() or b"{}")

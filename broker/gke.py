@@ -122,9 +122,23 @@ def size_of(pod: dict) -> str:
 # The machine's real secrets (SANDBOX_TOKEN, SANDBOX_DATA_KEY) are never in its pod spec: everything on the machine
 # runs as one user and could read them from /proc/1/environ (security review 2026-11-19). The pod gets a ONE-TIME boot
 # code instead; sandboxd trades it at /api/machine/boot for the secrets, before the backend, terminal or browser
-# start, and holds them in memory only. The code is stored as a hash in its own Secret (<name>-boot), expires after
-# BOOT_TTL_S, and is used up by deleting that Secret with a resourceVersion precondition (one trade can win).
-BOOT_TTL_S = int(os.environ.get("MACHINE_BOOT_TTL_S", "600"))
+# start, and holds them in memory only. The code is stored as a hash in its own Secret, expires after BOOT_TTL_S, and
+# is used up by deleting that Secret with a resourceVersion precondition (one trade can win).
+# Each start gets its OWN Secret, <name>-boot-<gen> (gen also in the pod's env as KX_BOOT_GEN): with one shared
+# <name>-boot, two broker instances starting the same machine at once (a person reloading during the 2026-11-21 surge)
+# each wrote a code, only one pod was created, and it held the code that had been overwritten -- "wrong, used or
+# expired", 12 machines refused in an hour. <name>-boot stays readable for a pod started by an older broker.
+# 30 minutes (was 10): a machine that waits for a new node in a surge must still find its code valid.
+BOOT_TTL_S = int(os.environ.get("MACHINE_BOOT_TTL_S", "1800"))
+BOOT_LABEL = "kryex/boot-of"
+
+
+def _boot_name(name: str, gen: str = "") -> str:
+    return f"{name}-boot-{gen}" if gen else f"{name}-boot"
+
+
+class MachineStopped(RuntimeError):
+    """The machine stopped while starting (its code refused, its files couldn't be restored, it crashed)."""
 
 
 def _boot_hash(boot: str) -> str:
@@ -132,7 +146,7 @@ def _boot_hash(boot: str) -> str:
 
 
 def _pod_doc(name: str, app_version: str, image: str | None = None, annotations: dict | None = None,
-             own_disk: bool = True, size: str = "code", boot: str = "", legacy: bool = False) -> dict:
+             own_disk: bool = True, size: str = "code", boot: str = "", legacy: bool = False, boot_gen: str = "") -> dict:
     """own_disk=True: /data is the person's own disk (PVC), as before. False: /data is the node's fast temporary disk
     and the person's files live in Cloud Storage (sandbox/kxstore.py restores them on start, saves them as they
     change and once more when the machine stops -- hence the longer grace period)."""
@@ -145,7 +159,8 @@ def _pod_doc(name: str, app_version: str, image: str | None = None, annotations:
     # legacy: only for going back to an older image after a failed upgrade (it reads the secrets from its env).
     secret_env = ([from_secret("SANDBOX_TOKEN", "token"), from_secret("SANDBOX_DATA_KEY", "data_key")] if legacy else
                   [{"name": "SANDBOX_BOOT", "value": boot},
-                   {"name": "KX_BOOT_URL", "value": f"{PUBLIC_ORIGIN}/api/machine/boot"}])
+                   {"name": "KX_BOOT_URL", "value": f"{PUBLIC_ORIGIN}/api/machine/boot"},
+                   *([{"name": "KX_BOOT_GEN", "value": boot_gen}] if boot_gen else [])])
     data_volume = ({"name": "data", "persistentVolumeClaim": {"claimName": f"{name}-data"}} if own_disk
                    else {"name": "data", "emptyDir": {"sizeLimit": TEMP_DATA}})
     ephemeral = "2Gi" if own_disk else TEMP_EPHEMERAL
@@ -205,22 +220,59 @@ class GKEProvider:
             raise RuntimeError(f"secret create failed: {st} {j.get('message', '')[:200]}")
         return s
 
-    async def _new_boot(self, name: str) -> str:
-        """A fresh one-time boot code for the pod about to be created (any earlier one is dropped)."""
-        boot = pysecrets.token_urlsafe(32)
-        await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{name}-boot")
-        doc = _secret_doc(f"{name}-boot", {"hash": _boot_hash(boot), "exp": str(int(time.time()) + BOOT_TTL_S)})
+    async def _new_boot(self, name: str) -> tuple[str, str]:
+        """(code, gen): a fresh one-time boot code in its own Secret <name>-boot-<gen> for the pod about to be created.
+        Never touches another start's code; codes of earlier starts that have expired are cleaned up here."""
+        await self._drop_expired_boots(name)
+        boot, gen = pysecrets.token_urlsafe(32), pysecrets.token_hex(6)
+        doc = _secret_doc(_boot_name(name, gen), {"hash": _boot_hash(boot), "exp": str(int(time.time()) + BOOT_TTL_S)})
+        doc["metadata"]["labels"][BOOT_LABEL] = name
         st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/secrets", doc)
         if st not in (200, 201):
             raise RuntimeError(f"boot code create failed: {st} {j.get('message', '')[:200]}")
-        return boot
+        return boot, gen
 
-    async def boot_exchange(self, machine: str, boot: str) -> dict | None:
+    async def _drop_boot(self, name: str, gen: str):
+        await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{_boot_name(name, gen)}")
+
+    async def _drop_other_boots(self, name: str, keep: str):
+        """Every code of this machine except `keep` (the pod that was just created): unused, so gone. Never raises."""
+        try:
+            st, j = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets?labelSelector="
+                                              f"{BOOT_LABEL.replace('/', '%2F')}%3D{name}")
+            for it in (j.get("items") or []) if st == 200 else []:
+                if it["metadata"]["name"] != _boot_name(name, keep):
+                    await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{it['metadata']['name']}")
+            await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{_boot_name(name)}")
+        except Exception as e:
+            log.warning("other boot codes of %s not dropped: %s", name, e)
+
+    async def _drop_expired_boots(self, name: str):
+        """Codes of earlier starts that can no longer be traded (expired): gone, so they don't pile up. Never raises."""
+        try:
+            now = time.time()
+            st, j = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets?labelSelector="
+                                              f"{BOOT_LABEL.replace('/', '%2F')}%3D{name}")
+            items = (j.get("items") or []) if st == 200 else []
+            st, old = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{_boot_name(name)}")
+            if st == 200:
+                items.append(old)                                     # the shared slot of an older broker
+            for it in items:
+                exp = int(base64.b64decode(((it.get("data") or {}).get("exp") or "MA==")).decode() or 0)
+                if exp < now:
+                    await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{it['metadata']['name']}")
+        except Exception as e:
+            log.warning("old boot codes of %s not cleaned up: %s", name, e)
+
+    async def boot_exchange(self, machine: str, boot: str, gen: str = "") -> dict | None:
         """The machine's one-time boot code -> its secrets, once: the code's Secret is deleted only if unchanged since
-        it was read (two trades: one wins). A wrong, used or expired code -> None."""
+        it was read (two trades: one wins). A wrong, used or expired code -> None. gen: which start's code (a pod
+        started by an older broker sends none and uses the shared <name>-boot)."""
         if not store.MACHINE_RE.fullmatch(machine or "") or not boot:
             return None
-        st, b = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{machine}-boot")
+        if gen and not (len(gen) == 12 and all(c in "0123456789abcdef" for c in gen)):
+            return None
+        st, b = await self.k8s.req("GET", f"/api/v1/namespaces/{NS}/secrets/{_boot_name(machine, gen)}")
         if st != 200:
             return None
         d = {k: base64.b64decode(v).decode() for k, v in (b.get("data") or {}).items()}
@@ -228,7 +280,7 @@ class GKEProvider:
         if not d.get("hash") or not hmac.compare_digest(d["hash"], _boot_hash(boot)):
             return None
         gone = {"kind": "DeleteOptions", "apiVersion": "v1", "preconditions": {"resourceVersion": rv}}
-        st, _ = await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{machine}-boot", gone)
+        st, _ = await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/secrets/{_boot_name(machine, gen)}", gone)
         if st not in (200, 202):
             return None                                   # another trade won, or it was replaced meanwhile
         if time.time() > int(d.get("exp") or 0):
@@ -347,18 +399,36 @@ class GKEProvider:
                 await self._wait_gone(name)
                 st = 404
             if st == 404:
-                if await self._running_count() >= MAX_MACHINES:
-                    raise CapacityError("Kryex web is at capacity right now. Please try again in a few minutes.")
-                own_disk = await self._own_disk(name)
-                boot = await self._new_boot(name)
-                st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods",
-                                           _pod_doc(name, app_version_for(secrets["device_id"]), own_disk=own_disk,
-                                                    size=size, boot=boot))
-                if st not in (200, 201, 409):
-                    raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
-            ip = await self._wait_ready(name)
+                await self._create(name, app_version_for(secrets["device_id"]), size)
+            try:
+                ip = await self._wait_ready(name)
+            except MachineStopped as e:
+                # It stopped while starting (its code refused, its files not restored, a crash): start it afresh ONCE,
+                # here, rather than showing the person an error and leaving the next visit to try again.
+                log.warning(json.dumps({"severity": "WARNING", "kx_event": "machine_restarted_after_failed_start",
+                                        "message": f"machine {name} stopped while starting ({e}); starting it afresh"}))
+                await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds=0")
+                await self._wait_gone(name)
+                await self._create(name, app_version_for(secrets["device_id"]), size)
+                ip = await self._wait_ready(name)
         return Endpoint(ws_url=f"ws://{ip}:8080", token=secrets["token"], device_id=secrets["device_id"],
                         updated_at=self.updated_at.get(name, 0.0))
+
+    async def _create(self, name: str, app_version: str, size: str):
+        """Create the machine's pod with its own fresh boot code. If another broker instance created it first (409),
+        that pod has its own code: ours is dropped, never written over theirs."""
+        if await self._running_count() >= MAX_MACHINES:
+            raise CapacityError("Kryex web is at capacity right now. Please try again in a few minutes.")
+        own_disk = await self._own_disk(name)
+        boot, gen = await self._new_boot(name)
+        st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods",
+                                   _pod_doc(name, app_version, own_disk=own_disk, size=size, boot=boot, boot_gen=gen))
+        if st not in (200, 201):
+            await self._drop_boot(name, gen)
+            if st != 409:
+                raise RuntimeError(f"machine create failed: {st} {j.get('message', '')[:200]}")
+            return
+        await self._drop_other_boots(name, gen)       # this pod is the machine now: no other start's code stays valid
 
     async def _replace(self, name: str, old_image: str, app_version: str, size: str = "code") -> str:
         """Replace a running machine with this release's image (its disk, /data, stays). If the new image doesn't
@@ -369,10 +439,12 @@ class GKEProvider:
         grace = 5 if own_disk else 45                      # temporary disk: let the final save finish
         await self.k8s.req("DELETE", f"/api/v1/namespaces/{NS}/pods/{name}?gracePeriodSeconds={grace}")
         await self._wait_gone(name, timeout=60 + grace)
-        boot = await self._new_boot(name)
+        boot, gen = await self._new_boot(name)
         st, j = await self.k8s.req("POST", f"/api/v1/namespaces/{NS}/pods", _pod_doc(
             name, app_version, annotations={"kryex/updated-at": str(now), "kryex/updated-from": old_image},
-            own_disk=own_disk, size=size, boot=boot))
+            own_disk=own_disk, size=size, boot=boot, boot_gen=gen))
+        if st not in (200, 201):
+            await self._drop_boot(name, gen)
         try:
             if st not in (200, 201, 409):
                 raise RuntimeError(f"create failed: {st} {j.get('message', '')[:200]}")
@@ -414,7 +486,7 @@ class GKEProvider:
             if st == 200 and ready and s.get("podIP"):
                 return s["podIP"]
             if s.get("phase") in ("Succeeded", "Failed"):
-                raise RuntimeError("the machine stopped while starting")
+                raise MachineStopped("the machine stopped while starting")
             await asyncio.sleep(0.7)
         raise RuntimeError("the machine did not become ready in time")
 

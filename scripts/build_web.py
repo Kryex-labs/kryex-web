@@ -51,6 +51,9 @@ def main():
 
     srcs = re.findall(r'<script src="([^"]+)"></script>', html)
     preload = "".join(f'\n<link rel="preload" as="script" href="{s}">' for s in srcs)
+    # Module scripts too (ambient.js, companion.js): fetched with everything else instead of after the page is parsed.
+    preload += "".join(f'\n<link rel="modulepreload" href="{s}">'
+                       for s in re.findall(r'<script type="module" src="([^"]+)"></script>', html))
     # Content-hashed URLs: cached for a week (the broker treats ?v= as immutable), never re-checked on a return visit.
     import hashlib
     def ver(name: str) -> str:

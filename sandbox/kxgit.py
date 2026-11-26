@@ -153,6 +153,56 @@ async def clone(full_name: str) -> tuple[int, dict]:
     return 200, {"ok": True, "path": dest, "existed": False}
 
 
+# Projects started WITHOUT GitHub (the Code tab's "Start a new project"): /data/workspace/my_projects/<name>. An
+# underscore can never be in a GitHub user or organization name, so a clone (<owner>/<repo>) never lands in here. Each
+# gets its own git history (init + a first commit) so it shows in "resume" like a clone and can go to GitHub later. It
+# lives with the person's other files -- saved to Cloud Storage the same way, no disk of its own -- and a person keeps
+# at most MAX_PROJECTS of them (each makes the machine's start a little slower).
+PROJECTS = f"{REPOS}/my_projects"
+MAX_PROJECTS = 10
+README = ("# {title}\n\nStarted with Kryex Code in your browser. This project lives on your Kryex cloud machine: to keep "
+          "a copy, download it (Files panel \u2192 Download project) or connect GitHub.\n")
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(name or "").strip()).strip("-._")[:60]
+
+
+def projects() -> list:
+    try:
+        return sorted(d for d in os.listdir(PROJECTS) if not d.startswith(".") and os.path.isdir(f"{PROJECTS}/{d}"))
+    except FileNotFoundError:
+        return []
+
+
+def new_project(name: str = "") -> tuple[int, dict]:
+    """A new project on this machine, no GitHub: {ok, path, name, full_name}. 409 past MAX_PROJECTS."""
+    have = projects()
+    if len(have) >= MAX_PROJECTS:
+        return 409, {"error": f"You already have {MAX_PROJECTS} projects on your cloud machine. Open one of them, delete "
+                              "one in the Files panel, or connect GitHub.", "limit": MAX_PROJECTS}
+    title = str(name or "").strip()[:60] or "My project"
+    base = _slug(title) or "my-project"
+    slug, i = base, 2
+    while os.path.exists(f"{PROJECTS}/{slug}"):
+        slug, i = f"{base}-{i}", i + 1
+    dest = f"{PROJECTS}/{slug}"
+    os.makedirs(dest)
+    with open(f"{dest}/README.md", "w", encoding="utf-8") as f:
+        f.write(README.format(title=title))
+    acc = _account()
+    email = str(acc.get("email") or "").strip() or "you@kryex.local"
+    who = str(acc.get("name") or acc.get("display_name") or email.split("@")[0])
+    git = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", f"user.name={who}",
+           "-c", f"user.email={email}", "-C", dest]
+    env = _env()                                     # no ~/.gitconfig: a planted config can't run anything here
+    for args in (("init", "-q", "-b", "main"), ("add", "-A"), ("commit", "-q", "-m", f"Start {title}")):
+        r = subprocess.run([*git, *args], env=env, capture_output=True, timeout=30)
+        if r.returncode != 0:                        # a folder without history still works: the agent can use it
+            break
+    return 200, {"ok": True, "path": dest, "name": slug, "full_name": f"my_projects/{slug}"}
+
+
 if __name__ == "__main__":
     if len(sys.argv) >= 2 and sys.argv[1] == "setup":
         setup()
