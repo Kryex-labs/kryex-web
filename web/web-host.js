@@ -1356,6 +1356,12 @@
         + '<label class="kxw-gh-push"><input type="checkbox" class="kxw-gh-push-box"> Let Kryex push changes to the repo I pick'
         + '<span>Off: Kryex can read and edit it on your cloud machine, but not push. Deleting branches is never allowed. '
         + 'Use GitHub branch protection for force pushes.</span></label>'
+        // Picking repos lets Kryex clone and push them; GitHub's own actions (a new repo, a pull request, a fork) come
+        // from the GitHub connector -- offered here, so connecting from Code gives Kryex everything (2026-11-28: asked
+        // to make a new repo from a Code session, Kryex couldn't, while connecting from Connectors worked).
+        + '<div class="kxw-gh-connector"><svg class="ico ico-sm" aria-hidden="true"><use href="#i-git-branch"/></svg>'
+        + '<span>To let Kryex create repos and pull requests, also connect GitHub in Connectors.</span>'
+        + '<button type="button" class="btn btn-sm btn-outline kxw-gh-connect-connector">Connect in Connectors</button></div>'
         + '<div class="kxw-gh-account"><span class="kxw-gh-who"></span>'
         + '<button type="button" class="kxw-gh-more">Choose which repos Kryex can use</button>'
         + '<button type="button" class="kxw-gh-more kxw-gh-switch">Use a different GitHub account</button></div>');
@@ -1374,6 +1380,7 @@
       search.addEventListener('input', () => render(search.value));
       box.querySelector('.kxw-gh-more:not(.kxw-gh-switch)').addEventListener('click', () => connectFlow('install'));
       box.querySelector('.kxw-gh-switch').addEventListener('click', () => switchAccount());
+      box.querySelector('.kxw-gh-connect-connector')?.addEventListener('click', () => { close(); window.__kryexOpenSettings?.('connectors'); });
       githubWho().then((who) => { const el = box.querySelector('.kxw-gh-who'); if (el && who) el.textContent = `Connected as ${who}`; });
       render('');
       setTimeout(() => search.focus(), 0);
