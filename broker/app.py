@@ -22,11 +22,17 @@ import hashlib
 import hmac
 import json
 import logging
+import mimetypes
 import os
 import re
 import sys
 import time
 import weakref
+
+# Font files the app ships (KaTeX's maths fonts, vendor/katex/fonts): served as fonts on every Python / image,
+# not as a generic download (an image without /etc/mime.types doesn't know .woff2).
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/woff", ".woff")
 from pathlib import Path
 
 import setup_cookie
