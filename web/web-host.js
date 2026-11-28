@@ -25,6 +25,11 @@
   const DATA = '/data';
   const NO_WORKSPACE = `${DATA}/roaming/Kryex/kryex_local_session`;   // the backend's own default sandbox
   const REPOS = `${DATA}/workspace`;
+  // Multi-session: a session Kryex starts to EDIT works in its own git worktree of the project, on its own branch, made
+  // by the machine's backend under its data folder (multi_session.worktrees_root) -- a Code session like its parent.
+  // Until 2026-11-28 those children were counted as "not Code" here and vanished from the Code list.
+  const WORKTREES = `${DATA}/roaming/Kryex/worktrees`;
+  const inProject = (p) => { const v = String(p || ''); return v === REPOS || v.startsWith(`${REPOS}/`) || v.startsWith(`${WORKTREES}/`); };
   const STORE = 'kryex-web:';
 
   const store = {
@@ -90,7 +95,7 @@
      Same account, same machine, two audiences: Chat is plain conversations (no project), Code is work in a GitHub
      repo cloned under REPOS. The sidebar's list is split by the app itself (chat-code.js, with isCodeSession below);
      only the home page's summary is narrowed here. */
-  const isCodeSession = (s) => String((s && (s.group_repo_path || s.repo_path || s.work_path)) || '').startsWith(`${REPOS}/`)
+  const isCodeSession = (s) => inProject(s && (s.group_repo_path || s.repo_path || s.work_path))
     || String((s && s.repo_path) || '') === REPOS;
   const MODE_FILTERED = new Set(['/code/home/summary']);
   const modeAsked = new Map();                   // rpc id -> path whose answer is filtered for this tab
@@ -1520,7 +1525,7 @@
      status dot and the Activity list are all chat-code.js -- the same file the desktop app runs. This page only says
      what Chat and Code mean here: Chat = no project; Code = a GitHub repo cloned on the cloud machine (REPOS), chosen
      with the GitHub picker; and keeps the address (/chat or /code) in step. */
-  const isCodeConv = (cv) => !!cv?.repoRoot && (String(cv.repoRoot).startsWith(`${REPOS}/`) || cv.repoRoot === REPOS);
+  const isCodeConv = (cv) => !!cv?.repoRoot && inProject(cv.repoRoot);
   try { localStorage.setItem('kryex.sidebarMode', MODE); } catch { /* private window */ }   // the address decides the tab
   // "Use your own API key" (limit card) lists the providers a key works with. On the web, "a model on this computer
   // (Ollama, LM Studio)" would mean the cloud machine, where none runs: leave the on-computer ones out here.
