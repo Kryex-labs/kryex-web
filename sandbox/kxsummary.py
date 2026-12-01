@@ -1,7 +1,7 @@
 """The cloud machine's session list, reported to Kryex Cloud so the Kryex Code desktop app can list the person's cloud
 sessions without waking this machine (kryex-cloud app/web_desktop.py: POST /web/sessions/summary).
 
-Only a summary per session: id, title, Chat/Code, repo (owner/name), updated_at. Never content. Sent with this
+Only a summary per session: id, title, Chat/Code, repo (owner/name), updated_at, pinned. Never content. Sent with this
 machine's own credential (the one git uses, sandbox/kxgit.py), which Kryex Cloud accepts only from the web machines'
 network for a verified machine. Reported when something changed (the agent or a tab was active since the last
 report), at most once a minute, and once shortly after start.
@@ -35,6 +35,7 @@ def summarize(sessions: list) -> list:
             "kind": "code" if code else "chat",
             "repo": "/".join(parts[:2]) if len(parts) >= 2 else "",
             "updated_at": float(s.get("timestamp") or 0),
+            "pinned": bool(s.get("pinned")),          # the desktop's Kryex Cloud section lists pinned first
         })
     return out
 
