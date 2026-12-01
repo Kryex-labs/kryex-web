@@ -1218,8 +1218,8 @@
       + (shown ? '<button type="button" class="btn btn-icon kxw-gh-x" aria-label="Close">×</button>' : '') + '</div>';
     function wireClose(box) { box.querySelector('.kxw-gh-x')?.addEventListener('click', close); }
 
-    function message(title, sub, actions, focus) {
-      if (!shown) actions = [...actions, { label: 'Cancel and back to Chat', run: toChat }];
+    function message(title, sub, actions, focus, noBack) {
+      if (!shown && !noBack) actions = [...actions, { label: 'Cancel and back to Chat', run: toChat }];
       const box = frame(head(title, sub) + `<div class="kxw-gh-actions">${actions.map((a, i) =>
         `<button type="button" class="btn ${i === 0 ? 'btn-primary' : 'btn-outline'}" data-i="${i}">${esc(a.label)}</button>`).join('')}</div>`);
       wireClose(box);
@@ -1474,27 +1474,82 @@
       }
     }
 
+    // ── "Your cloud machine is asking to use / push to <repo>" ─────────────────────────────────────────────────────
+    // A session on the machine tried a repo it may not use yet, or to push to one it may only read (kryex-cloud
+    // web_github.py records the ask and holds that git operation ~50 s for the answer). The person decides here, never
+    // the machine: say plainly who is asking and what it gets, one repo at a time, "Not now" focused (a prompt-injected
+    // session could ask for a repo nobody wanted). "Allow with pushing" (2026-12-01, Deepak: Kryex must be able to push
+    // when they want it) lets the waiting `git push` simply finish. When it had already given up (the session ended its
+    // reply asking them), Kryex is told to carry on.
     let asking = false;
-    const dismissed = new Set();
+    const dismissed = new Map();                        // repo -> the ask that was answered "Not now" (its asked_at)
+    const isAsk = (g) => (g.status === 'requested' || (g.status === 'allowed' && g.push_requested))
+      && dismissed.get(g.repo) !== (g.asked_at || 0);
+    const busy = () => { try { return (window.__kryexRunningSessionIds?.() || []).length > 0; } catch { return false; } };
+    function carryOn(repo, push) {
+      // the git command is still waiting (a running reply) -> it finishes by itself; an ended reply that asked about
+      // this repo -> tell Kryex it's allowed now, as the person would
+      const cv = window.__kryexActiveConv?.();
+      if (!cv || cv.running) return;
+      const last = [...document.querySelectorAll('.cell-assistant')].pop()?.innerText || '';
+      if (!last.toLowerCase().includes(repo.split('/').pop().toLowerCase())) return;
+      window.__kryexSendChat?.(`I allowed ${repo} on the cloud machine${push ? ' with pushing' : ''}. Go ahead.`);
+    }
     async function checkRequests() {
       if (asking || dlg || document.hidden || MODE !== 'code') return;
       let list = [];
-      try { list = ((await api('/api/github/grants')).grants || []).filter((g) => g.status === 'requested' && !dismissed.has(g.repo)); } catch { return; }
+      try { list = ((await api('/api/github/grants')).grants || []).filter(isAsk); } catch { return; }
       const g = list[0];
       if (!g) return;
       asking = true;
       const done = () => { asking = false; close(); };
-      // The one place a prompt-injected session could try to reach another repo: say plainly who is asking, allow
-      // read-only only (push is a separate choice in the repo picker), one repo at a time, "Not now" focused.
-      message(`Your cloud machine is asking to use ${g.repo}`,
-        `Something running in a Kryex session on your cloud machine tried to use the GitHub repo ${g.repo}. Allow it only if you `
-          + 'asked Kryex to work on that repo. It gets read-only access; you can allow pushing later from the repo picker.',
-        [{ label: `Allow ${g.repo} (read-only)`, run: async () => { try { await allow(g.repo, false); } finally { done(); } } },
-         { label: 'Not now', run: async () => { dismissed.add(g.repo); try { await allow(g.repo, false, false); } catch { /* ignore */ } done(); } }],
-        1);
+      const answer = async (canPush) => {
+        try {
+          await allow(g.repo, canPush);
+          track('gh_request_answered', { push: canPush ? 1 : 0 });
+          window.__kryexToast?.(canPush ? `Kryex can push to ${g.repo} now.` : `Kryex can read ${g.repo} now.`,
+            { level: 'info', icon: 'i-check', duration: 6000 });
+          carryOn(g.repo, canPush);
+        } catch (e) {
+          window.__kryexToast?.(`Couldn’t allow ${g.repo}: ${e.message}`, { level: 'warn', duration: 8000 });
+        } finally { done(); }
+      };
+      const notNow = async () => {
+        dismissed.set(g.repo, g.asked_at || 0);
+        // a repo it can already read stays readable (only the push ask is answered); a new ask is removed
+        try { await (g.status === 'allowed' ? allow(g.repo, false) : allow(g.repo, false, false)); } catch { /* ignore */ }
+        done();
+      };
+      if (g.status === 'allowed') {
+        message(`Your cloud machine is asking to push to ${g.repo}`,
+          `Kryex can read ${g.repo} on your cloud machine, and a session there is trying to push changes to it. Allow it only `
+            + 'if you asked Kryex to push to that repo. Deleting branches stays off.',
+          [{ label: 'Allow pushing', run: () => answer(true) }, { label: 'Not now', run: notNow }], 1, true);
+      } else if (g.push_requested) {
+        message(`Your cloud machine is asking to push to ${g.repo}`,
+          `A Kryex session on your cloud machine is trying to push changes to the GitHub repo ${g.repo}. Allow it only if you `
+            + 'asked Kryex to work on that repo. With pushing, the push goes through now (deleting branches stays off); '
+            + 'read-only lets it read the code but not push.',
+          [{ label: 'Allow with pushing', run: () => answer(true) }, { label: 'Allow read-only', run: () => answer(false) },
+           { label: 'Not now', run: notNow }], 2, true);
+      } else {
+        message(`Your cloud machine is asking to use ${g.repo}`,
+          `Something running in a Kryex session on your cloud machine tried to use the GitHub repo ${g.repo}. Allow it only if you `
+            + 'asked Kryex to work on that repo. Read-only lets it read the code; with pushing it can also push changes '
+            + '(deleting branches stays off).',
+          [{ label: 'Allow read-only', run: () => answer(false) }, { label: 'Allow with pushing', run: () => answer(true) },
+           { label: 'Not now', run: notNow }], 2, true);
+      }
     }
-    setInterval(checkRequests, 15000);
+    // Every 15 s; every 4 s while a Kryex session is working (a git push may be waiting for the answer right now).
+    let lastCheck = 0;
+    setInterval(() => {
+      if (Date.now() - lastCheck < (busy() ? 4000 : 15000)) return;
+      lastCheck = Date.now();
+      checkRequests();
+    }, 2000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRequests(); });
+    window.__kxwCheckRepoRequests = checkRequests;      // (tests)
 
     window.__kxwOpenRepoPicker = openPicker;
     window.__kxwStartChooser = startChooser;

@@ -633,6 +633,8 @@ async def _cloud_github(u: dict, method: str, path: str, body: bytes = b"") -> w
 EVENTS = {"gh_welcome", "gh_connect_click", "gh_connect_started", "gh_connect_done", "gh_connect_waiting_gave_up",
           "gh_install_started", "gh_install_done", "gh_install_waiting_gave_up", "gh_repos", "gh_clone_ok",
           "gh_clone_failed", "gh_error", "gh_back_to_chat", "gh_switch_account",
+          # "Your cloud machine is asking to use / push to <repo>" answered (web-host.js checkRequests)
+          "gh_request_answered",
           # the Code tab's first screen (web-host.js startChooser): a project without GitHub, or a repo
           "start_choice_shown", "gh_from_start", "project_new_click", "project_new_ok", "project_new_failed", "project_switch"}
 
