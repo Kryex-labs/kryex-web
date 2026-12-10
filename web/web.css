@@ -362,6 +362,9 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
     width: auto !important; height: auto !important; max-width: none !important; max-height: none !important;
     border-radius: 0 !important; box-shadow: none !important; margin: 0 !important;
   }
+  /* ...one at a time: the pane opened last is in front, the others wait behind it, not drawn (web-host.js
+     .kxw-behind). Stacked full-screen panes covered each other (2026-12-10). */
+  #app .pane.kxw-behind { display: none !important; }
   #app .pane-head { height: 48px; gap: 4px; }
   #app .pane-head .btn-icon { min-width: 40px; min-height: 40px; }
   #pane-fileviewer .fv-sidebar.open {
@@ -377,6 +380,10 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
      arrows and Reload go (you scroll through the changes; the file reloads by itself when it changes). */
   #app #fv-hunknav, #app #fv-diffsrc, #app #fv-reload-btn { display: none !important; }
 }
+/* The built-in browser: another session's page that its agent is using while this session is on screen (browser.js
+   .kx-offscreen) is never drawn here. The desktop must draw it (faintly, behind) for a screenshot; on the web the page
+   lives on the cloud machine and is photographed there, so nothing of it shows at all. */
+#app .browser-guest.kx-offscreen:not(.active) { opacity: 0 !important; }
 /* The small "Exit full screen" (Android) never covers a full-screen pane's own header; it is back once the pane closes. */
 @media (max-width: 760px) {
   body:has(#app .pane:not([style*="display: none"]):not([style*="display:none"])) .kxw-fs-exit { display: none; }

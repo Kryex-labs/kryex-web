@@ -1136,6 +1136,31 @@
     new MutationObserver(sync).observe(name, { childList: true, characterData: true, subtree: true });
     sync();
   }, { once: true });
+  // Phones: ONE side pane on screen. Each open pane is the whole screen there (web.css), so with the browser and the
+  // artifacts (or the terminal, the file viewer ...) open together they were stacked on top of each other and the one
+  // later in the page covered the other -- "the browser is overlapping, artifacts too" (2026-12-10). The pane opened
+  // last is in front; the others stay open (the dock layout and each session's saved layout are untouched) but are
+  // not drawn (.kxw-behind) until the front one closes. A pane browser.js has parked for an agent action (closed,
+  // data-kx-parked) never counts as open. Every screen size keeps the order, so turning a tablet or narrowing the
+  // window picks the right one.
+  document.addEventListener('DOMContentLoaded', () => {
+    const panes = [...document.querySelectorAll('#app .pane[id^="pane-"]')];
+    if (!panes.length) return;
+    const order = [];                                   // open pane ids, opened last = last
+    const isOpen = (p) => p.style.display !== 'none' && !p.hasAttribute('data-kx-parked');
+    const sync = () => {
+      for (const p of panes) {
+        const i = order.indexOf(p.id);
+        if (isOpen(p)) { if (i === -1) order.push(p.id); } else if (i !== -1) order.splice(i, 1);
+      }
+      const front = order[order.length - 1] || '';
+      for (const p of panes) p.classList.toggle('kxw-behind', isOpen(p) && p.id !== front);
+      document.getElementById('app')?.setAttribute('data-kxw-front', front);
+    };
+    const mo = new MutationObserver(sync);
+    panes.forEach((p) => mo.observe(p, { attributes: true, attributeFilter: ['style', 'data-kx-parked'] }));
+    sync();
+  }, { once: true });
 
   /* ── Code tab: a project to work in ──────────────────────────────────────
      The first thing the Code tab offers: START A NEW PROJECT right here (no GitHub: a folder with its own git history on
