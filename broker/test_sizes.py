@@ -14,6 +14,7 @@
 """
 import asyncio, base64, os, sys
 os.environ.setdefault("BROKER_MODE", "dev")
+os.environ["KRYEX_WEB_CODE"] = "on"        # the machine rules are kept and tested for the day Code on the web returns (off: test_code_off.py)
 os.environ["USER_DATA_BUCKET"] = "kryex-web-userdata-test"
 os.environ.setdefault("SANDBOX_IMAGE", "img:new"); os.environ.setdefault("GKE_ENDPOINT", "https://127.0.0.1")
 os.environ.setdefault("GKE_CA", base64.b64encode(b"x").decode())

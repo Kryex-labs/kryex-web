@@ -17,6 +17,7 @@
 """
 import asyncio, base64, hashlib, hmac, json, os, sys, time, uuid
 os.environ.setdefault("BROKER_MODE", "dev")
+os.environ["KRYEX_WEB_CODE"] = "on"        # the machine rules are kept and tested for the day Code on the web returns (off: test_code_off.py)
 KEY = "k" * 40
 os.environ["DESKTOP_BROKER_KEY"] = KEY
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))

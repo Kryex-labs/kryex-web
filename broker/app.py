@@ -5,6 +5,8 @@
                                         Kryex accounts through Kryex Cloud's own sign-in page (the same as the desktop)
   GET  /chat, /code                     the Kryex Code app (build/web) for the signed-in person
   GET  /ws                              the app's live connection, relayed to that person's own cloud machine
+                                        (only with KRYEX_WEB_CODE=on; off since 2026-12-16: see WEB_CODE)
+  GET  /api/code/work[/zip]             the person's projects from the Code tab, to download (code_export.py)
   GET  /healthz
 
 Every state-changing request must come from our own origin (Origin header), carry JSON, and fit the size caps;
@@ -58,6 +60,12 @@ WEB_CLIENT_KEY = os.environ.get("WEB_CLIENT_KEY", "")
 DESKTOP_BROKER_KEY = os.environ.get("DESKTOP_BROKER_KEY", "")
 KRYEX_CLOUD_URL = os.environ.get("KRYEX_CLOUD_URL", "https://auth.kryexlabs.com")
 DEV_SKIP_SIGNIN_TO_MACHINE = (not PROD) and os.environ.get("DEV_SKIP_ADOPT") == "1"
+# Code on the web is OFF (Deepak, 2026-12-16): the machines behind it were three quarters of the whole bill for a handful
+# of people a week. No machine is ever started: the Code tab shows "Code runs in the desktop app" with the download and
+# the person's own projects to take away (code_export.py); Chat never used one. Everything below that starts or reaches
+# a machine stays, for KRYEX_WEB_CODE=on (the cluster, its ComputeClass and people's files are kept).
+WEB_CODE = os.environ.get("KRYEX_WEB_CODE", "off").strip().lower() == "on"
+CODE_OFF_TEXT = "Code has moved to the Kryex Code desktop app. Your projects are kept: get them at app.kryexlabs.com, Code tab."
 
 MAX_JSON = 8 * 1024
 MAX_FRAME = 16 * 1024 * 1024
@@ -98,7 +106,14 @@ else:
         state_file=ROOT / "build" / "dev-machines.json",
         env={k: v for k, v in {"KRYEX_CLOUD_URL": KRYEX_CLOUD_URL}.items() if v})
 
+if not WEB_CODE:
+    async def _no_machines(*_a, **_k):
+        """The last word, whoever asks: with Code off nothing here can start a machine (each entry point answers first)."""
+        raise RuntimeError("Code on the web is off: no machine is started")
+    machines.ensure = _no_machines
+
 import chat as chat_web  # noqa: E402  -- Chat without a machine (the /api/chat/* routes)
+import code_export  # noqa: E402  -- a person's projects from the Code tab, to take away
 import store as user_store  # noqa: E402
 from machines import machine_name  # noqa: E402
 
@@ -473,6 +488,8 @@ def resize_for(uid: str):
 def prewarm(uid: str, size: str = "chat") -> None:
     """Start the person's machine NOW, while the page downloads and runs (seconds the WebSocket would otherwise wait).
     One start per person at a time; never fails the page."""
+    if not WEB_CODE:
+        return
     t = _prewarming.get(uid)
     if t and not t.done():
         return
@@ -529,7 +546,8 @@ async def app_page(request):
     html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
     # An opaque per-account tag (not the id or email) so web-host.js keeps its instant-start copy per account.
     tag = hmac.new(signer.key, f"kx-account:{u['uid']}".encode(), hashlib.sha256).hexdigest()[:16]
-    html = html.replace("<head>", f'<head>\n<meta name="kx-account" content="{tag}">\n<meta name="kx-build" content="{build_id()}">', 1)
+    html = html.replace("<head>", f'<head>\n<meta name="kx-account" content="{tag}">\n<meta name="kx-build" content="{build_id()}">'
+                        + ("" if WEB_CODE else '\n<meta name="kx-code" content="off">'), 1)
     # The page's own CSP is in its <meta> (build_web.py); a header adds what a meta tag can't: no framing.
     resp = web.Response(text=html, content_type="text/html", headers={
         "Cache-Control": "no-store", "Content-Security-Policy": "frame-ancestors 'none'"})
@@ -636,7 +654,9 @@ EVENTS = {"gh_welcome", "gh_connect_click", "gh_connect_started", "gh_connect_do
           # "Your cloud machine is asking to use / push to <repo>" answered (web-host.js checkRequests)
           "gh_request_answered",
           # the Code tab's first screen (web-host.js startChooser): a project without GitHub, or a repo
-          "start_choice_shown", "gh_from_start", "project_new_click", "project_new_ok", "project_new_failed", "project_switch"}
+          "start_choice_shown", "gh_from_start", "project_new_click", "project_new_ok", "project_new_failed", "project_switch",
+          # the Code tab while Code on the web is off (web-host.js codeMoved): seen, the download clicked, back to Chat
+          "code_moved_shown", "code_moved_download", "code_moved_chat", "code_moved_work"}
 
 
 async def api_events(request):
@@ -728,6 +748,9 @@ DESKTOP_SETUP_FIRST = (b"Open app.kryexlabs.com in your browser once to set up y
                        b"then try again.")       # a WebSocket close reason: at most 123 bytes
 
 
+DESKTOP_CODE_OFF = (b"Cloud sessions have ended. Your projects from them are kept: app.kryexlabs.com, Code tab.")
+
+
 async def api_machine_wake(request):
     """The desktop opens a cloud session: start the person's machine now (the WebSocket follows)."""
     u = who(request)
@@ -737,6 +760,8 @@ async def api_machine_wake(request):
         return json_error(403, "Forbidden.")
     if (r := limited(f"user:{u['uid']}:wake", 20, 60)) is not None:
         return r
+    if not WEB_CODE:
+        return json_error(410, CODE_OFF_TEXT)
     if u.get("via") == "desktop" and not await desktop_allowed(u, "check"):
         return json_error(403, "This computer isn't allowed to open your Kryex cloud machine.")
     prewarm(u["uid"], "code" if u.get("via") == "desktop" else "chat")
@@ -815,6 +840,8 @@ async def api_machine(request):
     u = who(request)
     if not u:
         return json_error(401, "Signed out.")
+    if not WEB_CODE:
+        return web.json_response({"updated_at": 0})
     try:
         endpoint = await machines.ensure(u["uid"], lambda dev: web_credential(u["uid"], dev))
     except Exception:
@@ -839,6 +866,8 @@ async def api_github_repos(request):
         return json_error(401, "Signed out.")
     if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
         return r
+    if not WEB_CODE:
+        return json_error(410, CODE_OFF_TEXT)
     if (r := await _desktop_gate(request, u)) is not None:
         return r
     return await _cloud_github(u, "GET", "/web/github/b/repos")
@@ -850,6 +879,8 @@ async def api_github_grants(request):
         return json_error(401, "Signed out.")
     if (r := limited(f"user:{u['uid']}:gh", 60, 60)) is not None:
         return r
+    if not WEB_CODE:
+        return json_error(410, CODE_OFF_TEXT)
     if (r := await _desktop_gate(request, u)) is not None:
         return r
     if request.method == "GET":
@@ -905,12 +936,12 @@ async def api_auth_collect(request):
     sb = {"access_token": j["access_token"], "refresh_token": j.get("refresh_token", ""),
           "expires_in": j.get("expires_in") or 3600, "token_type": "bearer",
           "user": {"id": user["id"], "email": user.get("email", "")}}
-    if not INSTANT_SIGNIN or DEV_SKIP_SIGNIN_TO_MACHINE:
+    if WEB_CODE and (not INSTANT_SIGNIN or DEV_SKIP_SIGNIN_TO_MACHINE):
         return await finish_signin(request, sb)
     # Instant: signed in now; the machine is started and signed in right after (start_setup), and the app's own
     # connection finishes that if it gets there first or lands on another broker instance (finish_setup).
     uid, email = str(user["id"]), str(user.get("email") or "")
-    if str((body or {}).get("mode")) == "code":
+    if WEB_CODE and str((body or {}).get("mode")) == "code":
         start_setup(uid, sb, presence_ip(request), "code")
     else:
         # Chat: no machine (broker/chat.py). The sign-in a machine would have made runs now on Kryex Cloud instead
@@ -922,6 +953,8 @@ async def api_auth_collect(request):
             return refused
     resp = web.json_response({"ok": True, "email": email, "setup": True})
     set_session_cookie(resp, new_session(uid, email))
+    if not WEB_CODE:
+        return resp                                  # the sealed sign-in below is only ever for a machine
     resp.set_cookie(setup_cookie.SETUP_COOKIE, setup_cookie.seal(signer_secret(), uid, sb),
                     max_age=setup_cookie.SETUP_TTL_S, path="/", httponly=True, secure=PROD, samesite="Lax")
     return resp
@@ -960,7 +993,8 @@ async def api_dev_signin(request):
     if PROD or client_ip(request) not in ("127.0.0.1", "::1") or not same_origin(request):
         return json_error(403, "Forbidden.")
     uid = os.environ["DEV_USER"]
-    await machines.ensure(uid, lambda dev: web_credential(uid, dev))
+    if WEB_CODE:
+        await machines.ensure(uid, lambda dev: web_credential(uid, dev))
     resp = web.json_response({"ok": True, "email": f"{uid}@dev.local"})
     set_session_cookie(resp, new_session(uid, f"{uid}@dev.local"))
     return resp
@@ -995,6 +1029,13 @@ async def ws_relay(request: web.Request):
         return ws
     if open_ws.get(uid, 0) >= WS_PER_USER:
         await ws.close(code=4429, message=b"Too many open Kryex tabs. Close one and reload.")
+        return ws
+    if not WEB_CODE:
+        # Desktops up to 0.2.45, and a page left open from before: both codes make them stop asking and show the reason.
+        if u.get("via") == "desktop":
+            await ws.close(code=4403, message=DESKTOP_CODE_OFF)
+        else:
+            await ws.close(code=4429, message=b"Code has moved to the Kryex Code desktop app. Reload this page to get it.")
         return ws
     # A desktop must be one the person allowed from their browser (checked now, audited, and every 20 s after).
     if u.get("via") == "desktop" and not await desktop_allowed(u, "connect", client_ip(request)):
@@ -1133,6 +1174,9 @@ def build_app() -> web.Application:
         cloud_url=lambda: KRYEX_CLOUD_URL, cloud_signed=cloud_signed, store=user_store, store_source=lambda: user_store._source,
         machine_name=machine_name))
     app.router.add_post("/api/github/grants", api_github_grants)
+    code_export.register(app, chat_web.Helpers(
+        current_user=current_user, limited=limited, json_error=json_error, machine_name=machine_name, store=user_store,
+        store_source=lambda: user_store._source, fold=chat_web.fold))
     if not PROD and os.environ.get("DEV_USER"):
         app.router.add_post("/api/dev-signin", api_dev_signin)
     app.router.add_get("/web-host.js", static_file)

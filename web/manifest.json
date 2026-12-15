@@ -1,7 +1,7 @@
 {
   "name": "Kryex Code",
   "short_name": "Kryex",
-  "description": "Give Kryex Code the whole job, right from your phone.",
+  "description": "Chat with Kryex, right from your phone.",
   "id": "/chat",
   "start_url": "/chat",
   "scope": "/",

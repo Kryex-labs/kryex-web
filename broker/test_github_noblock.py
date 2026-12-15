@@ -10,6 +10,7 @@ while its files come back from storage): the page's 15 s polls piled up for half
 """
 import asyncio, json, os, sys, time
 os.environ.setdefault("BROKER_MODE", "dev")
+os.environ["KRYEX_WEB_CODE"] = "on"        # the machine rules are kept and tested for the day Code on the web returns (off: test_code_off.py)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer

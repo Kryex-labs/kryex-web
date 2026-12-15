@@ -11,6 +11,7 @@
 import asyncio, os, re, sys
 from urllib.parse import unquote
 os.environ.setdefault("BROKER_MODE", "dev")
+os.environ["KRYEX_WEB_CODE"] = "on"        # the machine rules are kept and tested for the day Code on the web returns (off: test_code_off.py)
 os.environ.setdefault("SANDBOX_IMAGE", "img:new")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 

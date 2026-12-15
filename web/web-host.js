@@ -8,7 +8,9 @@
 
    /chat  -> a session with no project folder (the desktop's "No workspace"): conversation, research,
              connectors, documents, artifacts.
-   /code  -> a session in a GitHub repo cloned into the cloud machine.
+   /code  -> a session in a GitHub repo cloned into the cloud machine. While Code on the web is off (the broker's
+             WEB_CODE; <meta name="kx-code" content="off">) no machine exists: /code shows where Code went, with the
+             desktop app's download and the person's own projects to take away (codeMoved below).
 
    Safety: only `rpc` frames go to the backend; links open in a new tab (http/https only, noopener); nothing
    here can reach anything but this origin. */
@@ -19,6 +21,8 @@
   // reload would cut every running answer off from the page that shows it.
   let MODE = location.pathname.startsWith('/code') ? 'code' : 'chat';
   document.documentElement.dataset.kxMode = MODE;          // web.css: the Chat / Code switch and what each shows
+  const CODE_OFF = document.querySelector('meta[name="kx-code"]')?.content === 'off';   // broker/app.py WEB_CODE
+  if (CODE_OFF) document.documentElement.dataset.kxCode = 'off';
   // This page's own id: if its connection drops and comes back, the machine hands it whatever its running answers
   // said meanwhile (sandbox/sandboxd.py), instead of dropping them.
   const PAGE_ID = (() => { try { return crypto.randomUUID().replace(/-/g, ''); } catch { return String(Math.random()).slice(2) + Date.now(); } })();
@@ -46,7 +50,7 @@
   let ready = false;
   // Chat runs on Kryex Cloud's chat service, never on a machine: in Chat the machine is started only when something
   // that only a machine can do is used (see "Chat without a machine" below). Code always has one.
-  let machineWanted = MODE === 'code';
+  let machineWanted = MODE === 'code' && !CODE_OFF;
   const outbox = [];
 
   // Like Electron (which sends backend-ready only after did-finish-load): nothing from the machine reaches the app
@@ -351,7 +355,7 @@
     if (path === '/code/thinking/get' && typeof p.show_thinking === 'boolean') return { show: p.show_thinking };
     return body;
   }
-  const noMachine = () => MODE === 'chat' && !machineWanted;
+  const noMachine = () => CODE_OFF || (MODE === 'chat' && !machineWanted);
   let boot = null, bootAt = 0;
   const bootAnswers = () => (boot = boot || (bootAt = Date.now(), fetch('/api/chat/bootstrap', { credentials: 'same-origin' }))
     .then(async (r) => {
@@ -362,10 +366,10 @@
   // removed. This tab only re-reads them when it changes something itself, so coming back to it after a while takes a
   // fresh copy: the new /models/version makes models.js reload its list (its 3-second check).
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && MODE === 'chat' && boot && Date.now() - bootAt > 30000) freshBoot();
+    if (!document.hidden && (MODE === 'chat' || CODE_OFF) && boot && Date.now() - bootAt > 30000) freshBoot();
   });
   function ensureMachine(why) {
-    if (machineWanted) return;
+    if (machineWanted || CODE_OFF) return;
     machineWanted = true;
     stats.machineFor = String(why || '').slice(0, 80);
     connect();
@@ -653,7 +657,7 @@
         // checking / removing keys, the account answers) comes from the cloud whether or not a machine is running. A
         // machine started by something else in the page (a Settings section) answered /models/list from its own
         // models.json -- no saved keys -- and the person's models vanished seconds after connecting OpenRouter.
-        if (MODE === 'chat') {
+        if (MODE === 'chat' || CODE_OFF) {
           const id = msg.id;
           const reply = (status, body) => { if (id) deliver(JSON.stringify({ id, type: 'response', status, body })); };
           const here = answerHere(msg.path, msg.body);
@@ -688,10 +692,16 @@
             if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200, body: {} }));
             return;
           }
-          if (MODE === 'chat' && window.__kxwMachineRoute?.(msg.path)) {
+          if ((MODE === 'chat' || CODE_OFF) && window.__kxwMachineRoute?.(msg.path)) {
             // A computer-only Settings section opened from Chat: it says "Open in Code" (MACHINE_SECTIONS); nothing starts.
             if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200,
-              body: { ok: false, code: 'in_code', error: 'This lives on your Kryex computer: open it in Code.' } }));
+              body: { ok: false, code: 'in_code', error: CODE_OFF ? 'This is in the Kryex Code desktop app.'
+                : 'This lives on your Kryex computer: open it in Code.' } }));
+            return;
+          }
+          if (CODE_OFF) {                    // there is none: a plain "not here", at once
+            if (msg.id) deliver(JSON.stringify({ id: msg.id, type: 'response', status: 200,
+              body: { ok: false, code: 'desktop_app', error: 'This needs the Kryex Code desktop app.' } }));
             return;
           }
           ensureMachine(msg.path);           // something only a machine can answer: start it, as before
@@ -1173,6 +1183,7 @@
      is never moved). */
   let codeReady = false;
   function initCode() {
+    if (CODE_OFF) { codeMoved(); return; }
     if (codeReady) return;
     codeReady = true;
     const repoOf = (p) => (p && String(p).startsWith(`${REPOS}/`)) ? String(p).slice(REPOS.length + 1).split('/').slice(0, 2).join('/') : '';
@@ -1607,6 +1618,76 @@
   }
   if (MODE === 'code') initCode();
 
+  /* ── The Code tab while Code on the web is off ────────────────────────────
+     The tab stays. It says where Code is now, with the one button that gets it, and hands back what the person made
+     here: their projects and repos (.zip, git history included) and their conversations -- read from their own storage
+     folder by the broker (broker/code_export.py), no machine. Chat is one click away and untouched. */
+  function codeMoved() {
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', codeMoved, { once: true }); return; }
+    const app = document.getElementById('app');
+    if (!app || document.getElementById('kxw-moved')) return;
+    const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const track = (event, detail) => {
+      try {
+        fetch('/api/events', { method: 'POST', credentials: 'same-origin', keepalive: true,
+          headers: { 'content-type': 'application/json' }, body: JSON.stringify({ event, detail: detail || {} }) }).catch(() => {});
+      } catch { /* ignore */ }
+    };
+    const PAGE = 'https://www.kryexlabs.com/download';
+    const ua = navigator.userAgent;
+    const phone = /Android|iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const os = phone ? '' : /Windows/.test(ua) ? 'windows' : /Mac/.test(ua) ? 'mac' : '';
+    const label = os === 'windows' ? 'Download for Windows' : os === 'mac' ? 'Download for Mac' : 'Download Kryex Code';
+    const ico = (n) => `<svg class="ico" aria-hidden="true"><use href="#${n}"/></svg>`;
+    const el = document.createElement('section');
+    el.id = 'kxw-moved'; el.className = 'kxw-moved'; el.setAttribute('aria-labelledby', 'kxw-moved-title');
+    el.innerHTML = '<div class="kxw-moved-in">'
+      + '<img src="assets/img/kryex-agent-mark.png" alt="" width="44" height="44">'
+      + '<h1 id="kxw-moved-title">Code is in the desktop app</h1>'
+      + '<p class="kxw-moved-lead">Kryex Code now works right on your computer, in your own folders, terminal and GitHub repos. '
+      + 'It’s free, and you sign in with this same account.</p>'
+      + (phone
+        ? '<p class="kxw-moved-phone">It runs on Windows and Mac. On your computer, open <b>kryexlabs.com/download</b></p>'
+          + '<div class="kxw-moved-go"><button type="button" class="btn btn-primary" data-copy>Copy the link</button>'
+        : `<div class="kxw-moved-go"><a class="btn btn-primary" href="${PAGE}${os ? `#${os}` : ''}" target="_blank" rel="noopener noreferrer" data-dl>${esc(label)}</a>`)
+      + '<button type="button" class="btn btn-outline" data-chat>Back to Chat</button></div>'
+      + (os ? `<a class="kxw-moved-other" href="${PAGE}" target="_blank" rel="noopener noreferrer" data-dl>${os === 'mac' ? 'On Windows?' : 'On a Mac?'} All downloads</a>` : '')
+      + '<div class="kxw-moved-work" hidden></div></div>';
+    app.appendChild(el);
+    el.querySelectorAll('[data-dl]').forEach((a) => a.addEventListener('click', () => track('code_moved_download', { os: os || 'other' })));
+    el.querySelector('[data-chat]').addEventListener('click', () => { track('code_moved_chat'); window.__kxwSwitchMode?.('chat'); });
+    el.querySelector('[data-copy]')?.addEventListener('click', async (e) => {
+      const b = e.currentTarget;
+      try { await navigator.clipboard.writeText(PAGE); b.textContent = 'Copied'; } catch { b.textContent = 'kryexlabs.com/download'; }
+      track('code_moved_download', { os: 'phone' });
+      setTimeout(() => { b.textContent = 'Copy the link'; }, 2500);
+    });
+    const size = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} bytes`);
+    const files = (n) => `${n.toLocaleString()} ${n === 1 ? 'file' : 'files'}`;
+    const work = el.querySelector('.kxw-moved-work');
+    async function loadWork() {
+      let j = null;
+      try { const r = await fetch('/api/code/work', { credentials: 'same-origin' }); j = r.ok ? await r.json() : null; } catch { j = null; }
+      work.hidden = false;
+      if (!j) {                                              // never a silent "you have nothing": say it and offer again
+        work.innerHTML = '<p>Couldn’t check for projects you made here. <button type="button" class="kxw-gh-more" data-again>Try again</button></p>';
+        work.querySelector('[data-again]').addEventListener('click', loadWork);
+        return;
+      }
+      const rows = (j.projects || []).map((p) => ({ id: p.id, name: p.name, meta: `${files(p.files)}, ${size(p.bytes)}`,
+        icon: p.kind === 'repo' ? 'i-github' : p.kind === 'project' ? 'i-folder' : 'i-file' }));
+      if (j.conversations) rows.push({ id: 'conversations', name: 'Your conversations', icon: 'i-chat',
+        meta: `${j.conversations.toLocaleString()} ${j.conversations === 1 ? 'conversation' : 'conversations'}, as text` });
+      if (!rows.length) { work.hidden = true; return; }
+      work.innerHTML = '<h2>What you made here</h2><p>It’s all still here. Download it, then open the folder in the desktop app.</p>'
+        + `<ul>${rows.map((x) => `<li>${ico(x.icon)}<div><b>${esc(x.name)}</b><span>${esc(x.meta)}</span></div>`
+          + `<a class="btn btn-outline btn-sm" href="/api/code/work/zip?id=${encodeURIComponent(x.id)}" download aria-label="Download ${esc(x.name)}">Download</a></li>`).join('')}</ul>`;
+      work.querySelectorAll('a[download]').forEach((a) => a.addEventListener('click', () => track('code_moved_work')));
+    }
+    loadWork();
+    track('code_moved_shown');
+  }
+
   /* ── Chat <-> Code without leaving the page: the desktop's own implementation (chat-code.js), one design ──────
      The tabs, the switch (a fresh session first, so a running one never moves), each tab's own list, the other tab's
      status dot and the Activity list are all chat-code.js -- the same file the desktop app runs. This page only says
@@ -1709,13 +1790,16 @@
     if (!fromHistory && location.pathname !== `/${to}`) history.pushState({ kxMode: to }, '', `/${to}`);
     document.title = 'Kryex Code';
     window.dispatchEvent(new CustomEvent('kxw:mode', { detail: { mode: to } }));
-    if (to === 'code') { ensureMachine('code'); initCode(); } else window.__kxwCodeHidden?.();
+    if (to === 'code') { ensureMachine('code'); initCode(); }
+    else { document.getElementById('kxw-moved')?.remove(); window.__kxwCodeHidden?.(); }
   });
   window.addEventListener('popstate', async () => {
     fromHistory = true;
     try { await window.__kryexSwitchMode?.(location.pathname.startsWith('/code') ? 'code' : 'chat'); } finally { fromHistory = false; }
   });
   window.__kxwSwitchMode = (to) => window.__kryexSwitchMode?.(to);
+  // A chat's "Continue in Code…": with Code in the desktop app there is no message box here to carry the chat into.
+  if (CODE_OFF) window.addEventListener('load', () => { window.__kryexContinueInCode = () => window.__kryexSwitchMode?.('code'); }, { once: true });
   // A page left open -- an installed phone app resumed from the background, a tab open for days -- keeps the release
   // it loaded (the phone apps missed whole releases this way). Coming back into view, and every 10 minutes, it asks
   // which release is live (/api/web/version). A newer one: back from the background with nothing in progress (no reply
@@ -1765,6 +1849,15 @@
     if (!box || box.querySelector('#kxw-open-in-code')) return;
     const title = document.querySelector(`.settings-nav-item[data-section="${section}"] span`)?.textContent?.trim() || 'These settings';
     const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    if (CODE_OFF) {
+      box.innerHTML = `<h2>${esc(title)}</h2>
+        <div class="set-group kxw-in-code"><div class="set-row">
+          <div class="set-label"><div class="set-title">These settings are in the desktop app</div>
+            <div class="set-desc">They’re for coding, which runs on your own computer in Kryex Code. It’s free, with this same account.</div></div>
+          <a class="btn btn-sm btn-primary" id="kxw-open-in-code" href="https://www.kryexlabs.com/download" target="_blank" rel="noopener noreferrer">Get the desktop app</a>
+        </div></div>`;
+      return;
+    }
     box.innerHTML = `<h2>${esc(title)}</h2>
       <div class="set-group kxw-in-code"><div class="set-row">
         <div class="set-label"><div class="set-title">These settings live on your Kryex computer</div>
@@ -1780,13 +1873,13 @@
   window.addEventListener('kryex:settings-section-shown', (e) => {
     const section = e.detail?.section;
     inCodeWatch?.disconnect(); inCodeWatch = null;
-    if (MODE !== 'chat' || !noMachine() || !MACHINE_SECTIONS.has(section)) return;
+    if ((MODE !== 'chat' && !CODE_OFF) || !noMachine() || !MACHINE_SECTIONS.has(section)) return;
     const box = document.getElementById('settings-content');
     setTimeout(() => showInCode(section), 0);             // after the section's own first paint
     // The section's own code may paint again when its (answered-here) calls come back: keep the line in place.
     if (box && window.MutationObserver) {
       inCodeWatch = new MutationObserver(() => {
-        if (window.__kryexCurrentSettingsSection?.() !== section || MODE !== 'chat') { inCodeWatch?.disconnect(); inCodeWatch = null; return; }
+        if (window.__kryexCurrentSettingsSection?.() !== section || (MODE !== 'chat' && !CODE_OFF)) { inCodeWatch?.disconnect(); inCodeWatch = null; return; }
         showInCode(section);
       });
       inCodeWatch.observe(box, { childList: true });
@@ -2066,6 +2159,7 @@
     document.addEventListener('keydown', (e) => { if (box && e.key === 'Escape') closeBox(); });
     window.__kxwOpenComputers = openComputers;
     const addMenuItem = () => {
+      if (CODE_OFF) return;                                  // no cloud machine for a computer to open
       const lang = document.getElementById('menu-language');
       if (!lang || document.getElementById('menu-computers')) return;
       const b = document.createElement('button');
@@ -2076,7 +2170,7 @@
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addMenuItem, { once: true });
     else addMenuItem();
-    const fromLink = () => { if (location.hash === '#allowed-computers') { history.replaceState(history.state, '', location.pathname); openComputers(); } };
+    const fromLink = () => { if (!CODE_OFF && location.hash === '#allowed-computers') { history.replaceState(history.state, '', location.pathname); openComputers(); } };
     window.addEventListener('load', () => setTimeout(fromLink, 300), { once: true });
     window.addEventListener('hashchange', fromLink);
   }

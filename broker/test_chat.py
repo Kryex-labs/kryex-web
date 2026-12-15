@@ -16,6 +16,7 @@
 """
 import asyncio, hashlib, hmac, json, os, sys
 os.environ.setdefault("BROKER_MODE", "dev")
+os.environ["KRYEX_WEB_CODE"] = "on"        # the machine rules are kept and tested for the day Code on the web returns (off: test_code_off.py)
 os.environ["WEB_CLIENT_KEY"] = "test-web-client-key"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from aiohttp import web

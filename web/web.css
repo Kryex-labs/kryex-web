@@ -414,3 +414,33 @@ body:has(#model-menu.open) .kxw-fs-exit { display: none; }
   /* ... nor does the small "Exit full screen" (it covered New session); back once the drawer closes. */
   body:has(#app.app:not(.sidebar-collapsed)) .kxw-fs-exit { display: none; }
 }
+
+/* ── The Code tab while Code on the web is off (web-host.js codeMoved): where Code is, its download, your projects ── */
+.kxw-moved { grid-area: main; z-index: 5; min-width: 0; min-height: 0; overflow: auto; background: var(--bg); display: flex; padding: 32px 24px; }
+html:not([data-kx-mode="code"]) .kxw-moved { display: none; }
+.kxw-moved-in { margin: auto; width: 100%; max-width: 520px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.kxw-moved-in > img { border-radius: 10px; }
+.kxw-moved h1 { margin: 20px 0 0; font: 600 26px/1.2 Inter, system-ui, sans-serif; letter-spacing: -0.02em; color: var(--text-1); text-wrap: balance; }
+.kxw-moved-lead { margin: 10px 0 0; max-width: 44ch; font: 400 15px/1.55 Inter, system-ui, sans-serif; color: var(--text-2); text-wrap: pretty; }
+.kxw-moved-phone { margin: 14px 0 0; font: 400 14px/1.5 Inter, system-ui, sans-serif; color: var(--text-2); }
+.kxw-moved-phone b { color: var(--text-1); font-weight: 600; white-space: nowrap; }
+.kxw-moved-go { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 24px; }
+.kxw-moved-go .btn { height: 40px; padding: 0 18px; font-size: 14px; border-radius: 8px; text-decoration: none; }
+.kxw-moved-other { margin-top: 14px; font: 400 13px/1.4 Inter, system-ui, sans-serif; color: var(--text-3); text-decoration: none; }
+.kxw-moved-other:hover { color: var(--text-1); text-decoration: underline; }
+.kxw-moved-work { width: 100%; margin-top: 40px; padding-top: 24px; border-top: 1px solid var(--line); text-align: left; }
+.kxw-moved-work h2 { margin: 0; font: 600 15px/1.3 Inter, system-ui, sans-serif; color: var(--text-1); }
+.kxw-moved-work p { margin: 4px 0 0; font: 400 13.5px/1.5 Inter, system-ui, sans-serif; color: var(--text-3); }
+.kxw-moved-work ul { list-style: none; margin: 12px 0 0; padding: 0; }
+.kxw-moved-work li { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.kxw-moved-work li:first-child { border-top: 0; }
+.kxw-moved-work li > .ico { flex: none; width: 18px; height: 18px; color: var(--text-3); }
+.kxw-moved-work li > div { flex: 1; min-width: 0; }
+.kxw-moved-work li b { display: block; font: 500 14px/1.35 Inter, system-ui, sans-serif; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kxw-moved-work li span { font: 400 12.5px/1.4 Inter, system-ui, sans-serif; color: var(--text-3); }
+.kxw-moved-work li .btn { flex: none; text-decoration: none; }
+/* Nothing of a coding session shows around it: no pane buttons, session name, or session list. */
+html[data-kx-code="off"][data-kx-mode="code"] :is(#toggle-terminal, #toggle-browser, #toggle-files, #toggle-changes, #kxw-repo, #session-id, .titlebar .session-id, .main, .sidebar #new-session-btn) { display: none !important; }
+html[data-kx-code="off"][data-kx-mode="code"] .sidebar :is(.sidebar-search, .session-scroll) { visibility: hidden; }   /* keeps the account row at the bottom */
+html[data-kx-code="off"] .kxw-in-code a.btn { text-decoration: none; }
+@media (max-width: 760px) { .kxw-moved { padding: 24px 18px; } .kxw-moved h1 { font-size: 23px; } .kxw-moved-go { width: 100%; } .kxw-moved-go .btn { flex: 1 1 100%; justify-content: center; height: 44px; } }
