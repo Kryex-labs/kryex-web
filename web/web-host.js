@@ -1682,7 +1682,23 @@
       work.innerHTML = '<h2>What you made here</h2><p>It’s all still here. Download it, then open the folder in the desktop app.</p>'
         + `<ul>${rows.map((x) => `<li>${ico(x.icon)}<div><b>${esc(x.name)}</b><span>${esc(x.meta)}</span></div>`
           + `<a class="btn btn-outline btn-sm" href="/api/code/work/zip?id=${encodeURIComponent(x.id)}" download aria-label="Download ${esc(x.name)}">Download</a></li>`).join('')}</ul>`;
-      work.querySelectorAll('a[download]').forEach((a) => a.addEventListener('click', () => track('code_moved_work')));
+      work.querySelectorAll('a[download]').forEach((a) => a.addEventListener('click', async (e) => {
+        if (a._go) { a._go = false; return; }        // the download itself, after the check below
+        e.preventDefault();
+        if (a._asking) return;
+        a._asking = true;
+        const li = a.closest('li');
+        li.querySelector('.kxw-moved-no')?.remove();
+        let no = '';
+        try {
+          const r = await fetch(a.getAttribute('href') + '&check=1', { credentials: 'same-origin', cache: 'no-store' });
+          if (!r.ok) no = (await r.json().catch(() => null))?.error || 'Couldn’t start that download. Try again in a moment.';
+        } catch { no = 'Couldn’t reach Kryex. Check your connection and try again.'; }
+        a._asking = false;
+        if (no) { li.querySelector('div').insertAdjacentHTML('beforeend', `<span class="kxw-moved-no" role="alert">${esc(no)}</span>`); return; }
+        track('code_moved_work');
+        a._go = true; a.click();
+      }));
     }
     loadWork();
     track('code_moved_shown');

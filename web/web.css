@@ -438,6 +438,7 @@ html:not([data-kx-mode="code"]) .kxw-moved { display: none; }
 .kxw-moved-work li > div { flex: 1; min-width: 0; }
 .kxw-moved-work li b { display: block; font: 500 14px/1.35 Inter, system-ui, sans-serif; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kxw-moved-work li span { font: 400 12.5px/1.4 Inter, system-ui, sans-serif; color: var(--text-3); }
+.kxw-moved-work li .kxw-moved-no { display: block; color: var(--warn, var(--text-1)); }
 .kxw-moved-work li .btn { flex: none; text-decoration: none; }
 /* Nothing of a coding session shows around it: no pane buttons, session name, or session list. */
 html[data-kx-code="off"][data-kx-mode="code"] :is(#toggle-terminal, #toggle-browser, #toggle-files, #toggle-changes, #kxw-repo, #session-id, .titlebar .session-id, .main, .sidebar #new-session-btn) { display: none !important; }

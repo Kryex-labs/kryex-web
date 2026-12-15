@@ -360,10 +360,12 @@ async def api_zip(request: web.Request, h) -> web.StreamResponse:
     # A download is a plain link (a navigation has no Origin); another site can't read it, and may not start one.
     if request.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
         return h.json_error(403, "Forbidden.")
-    if (r := h.limited(f"user:{u['uid']}:workzip", 20, 600)) is not None:
+    if (r := h.limited(f"user:{u['uid']}:workzip{'-check' if request.query.get('check') else ''}", 60, 600)) is not None:
         return r
     if _busy >= AT_ONCE:
-        return h.json_error(503, "Other downloads are being prepared right now. Try again in a minute.")
+        return h.json_error(429, "Other downloads are being prepared right now. Try again in a minute.")
+    if request.query.get("check"):      # the page asks first: a refused download would only be the browser's own "Failed"
+        return web.json_response({"ok": True}, headers={"Cache-Control": "no-store"})
     gid = request.query.get("id", "")
     _busy += 1
     stop = threading.Event()
